@@ -114,8 +114,10 @@ function toMarkdown(summary) {
 		const renderedDetail = url ? `[${markdownCell(detail)}](${url})` : markdownCell(detail)
 		lines.push(`| ${emoji[result.status] || '❓'} | ${markdownCell(result.label)} | ${renderedDetail} |`)
 	}
-	const batch = summary.results.find(result => result.id === 'live-stage-order-generator')?.details?.orderBatch
-	if (batch) lines.push('', orderBatchMarkdown(batch))
+	for (const environment of ['dev', 'stage']) {
+		const batch = summary.results.find(result => result.id === `live-${environment}-order-generator`)?.details?.orderBatch
+		if (batch) lines.push('', orderBatchMarkdown(batch))
+	}
 	return `${lines.join('\n')}\n`
 }
 
@@ -222,15 +224,16 @@ function toSlack(summary) {
 			text: { type: 'mrkdwn', text: formatMarkdownTable(['Application', 'Environment', 'Status'], conciergeRows) },
 		},
 	]
-	const batchResult = resultsById.get('live-stage-order-generator')
-	if (batchResult?.details?.orderBatch) {
+	for (const environment of ['dev', 'stage']) {
+		const batchResult = resultsById.get(`live-${environment}-order-generator`)
+		if (!batchResult?.details?.orderBatch) continue
 		const batchBlocks = buildSlackMessage(batchResult.details.orderBatch, {
 			jobStatus: batchResult.status === 'passed' ? 'success' : 'failure',
 		}).blocks.filter(block => block.type !== 'header')
 		const insertAt = blocks.findIndex(block => block.text?.text === '*CONCIERGE STORES*') - 1
 		blocks.splice(insertAt, 0,
 			{ type: 'divider' },
-			{ type: 'section', text: { type: 'mrkdwn', text: '*LIVE STAGE POS ORDER BATCH*' } },
+			{ type: 'section', text: { type: 'mrkdwn', text: `*LIVE ${environment.toUpperCase()} POS ORDER BATCH*` } },
 			...batchBlocks,
 		)
 	}

@@ -7,23 +7,25 @@ import { LiveNonProdCheckoutPage } from '../../models/always-on/live-nonprod-che
 import { OrderConfirmationPage } from '../../models/always-on/order-confirmation'
 import { configureMedicalProfile } from '../../support/live-order-generator/medical-profile'
 
-const { STAGE_URL, selectTargets, assertStageUrl } =
+const { getEnvironment, resultDirectory: resolveResultDirectory, selectTargets, assertEnvironmentUrl } =
 	require('../../support/live-order-generator/targets.cjs')
 const { orderProfiles, customerName: buildCustomerName } = require('../../support/live-order-generator/profiles.cjs')
 const { assertBatchId, readBatch } = require('../../support/live-order-generator/batch.cjs')
-const selectedTargets = selectTargets(process.env.LIVE_ORDER_POS || 'all')
-const resultDirectory = path.resolve('output/live-order-generator')
+const environment = getEnvironment()
+const selectedTargets = selectTargets(process.env.LIVE_ORDER_POS || 'all', environment)
+const resultDirectory = resolveResultDirectory(environment)
 const batchId = process.env.LIVE_ORDER_BATCH_ID
 
 test.beforeAll(async ({}, info) => {
 	assertBatchId(batchId)
 	expect(readBatch(resultDirectory)?.batchId, 'Batch metadata must match the launcher').toBe(batchId)
+	expect(readBatch(resultDirectory)?.environment, 'Batch environment must match the launcher').toBe(environment.id)
 	if (info.config.projects.length !== 1 || info.project.repeatEach !== 1 || info.project.retries !== 0) {
 		throw new Error('The generator requires one project, one repetition, and no retries')
 	}
-	if (info.project.use.baseURL !== STAGE_URL) throw new Error('The generator requires the Live Stage config')
-	for (const key of ['ALWAYS_ON_PASSWORD', 'CHECKOUT_PASSWORD', 'LIVE_STAGE_QA_AUTH']) {
-		if (!process.env[key]?.trim()) throw new Error(`Missing required Stage generator secret: ${key}`)
+	if (info.project.use.baseURL !== environment.url) throw new Error('The generator config must match the selected Live environment')
+	for (const key of ['ALWAYS_ON_PASSWORD', 'CHECKOUT_PASSWORD', environment.authKey]) {
+		if (!process.env[key]?.trim()) throw new Error(`Missing required generator secret: ${key}`)
 	}
 })
 
@@ -36,7 +38,7 @@ for (const target of selectedTargets) {
 			mkdirSync(resultDirectory, { recursive: true })
 			// Do not overwrite evidence from a prior invocation or partial run.
 			if (existsSync(recordFile)) throw new Error('Existing order evidence found; archive it before starting a new run')
-			const record = { batchId, pos: target.pos, store: target.store, instanceId: target.instanceId,
+			const record = { batchId, environment: environment.id, pos: target.pos, store: target.store, instanceId: target.instanceId,
 				userType, customerName, medicalProfileVerified: false,
 				sequence, orderId: null as string | null, status: 'started', phase: 'registration',
 				externalId: null as string | null, posOrderUrl: null as string | null }
@@ -46,14 +48,14 @@ for (const target of selectedTargets) {
 				// Also stop cross-origin navigation if a Stage link changes unexpectedly.
 				await page.route('**/*', async route => {
 					if (route.request().isNavigationRequest() && route.request().frame() === page.mainFrame()) {
-						try { assertStageUrl(route.request().url()) } catch { await route.abort(); return }
+						try { assertEnvironmentUrl(route.request().url(), environment) } catch { await route.abort(); return }
 					}
 					await route.continue()
 				})
-				const storefrontUrl = `${STAGE_URL}/shop/${target.slug}/`
+				const storefrontUrl = `${environment.url}/shop/${target.slug}/`
 				await page.goto(storefrontUrl)
 				await expect(page.getByRole('heading', { name: target.store, exact: true })).toBeVisible()
-				await page.goto(`${STAGE_URL}/register/`)
+				await page.goto(`${environment.url}/register/`)
 				const registration = page.locator('form.woocommerce-form-register')
 				const email = `livegen-${Date.now()}-${randomBytes(3).toString('hex')}@example.com`
 				await registration.locator('#reg_firstname').fill(customerName)
@@ -62,7 +64,7 @@ for (const target of selectedTargets) {
 				await registration.locator('#reg_password').fill(process.env.ALWAYS_ON_PASSWORD!)
 				await registration.locator('#reg_postalcode').fill('90232')
 				await registration.locator('#reg_dob').fill('1990-01-01')
-				// Stage populates the cached registration form's nonce asynchronously.
+				// Live populates the cached registration form's nonce asynchronously.
 				await expect(registration.locator('[name="woocommerce-register-nonce"]')).toHaveValue(/\S+/)
 				await registration.getByRole('button', { name: 'Create account', exact: true }).click()
 				await expect(registration).toBeHidden({ timeout: 30000 })
@@ -70,7 +72,7 @@ for (const target of selectedTargets) {
 				if (userType === 'med') {
 					record.phase = 'medical-profile'
 					save()
-					await configureMedicalProfile(page, target.pos === 'dutchie' ? 'MI' : 'CA')
+					await configureMedicalProfile(page, target.medicalState)
 					record.medicalProfileVerified = true
 					save()
 				}
@@ -81,7 +83,7 @@ for (const target of selectedTargets) {
 				const cart = new LiveNonProdCartFlow(page, {
 					startWithEmptyCart: true,
 					medicalCardPath: 'Medical-Card.png',
-					medicalCardState: target.pos === 'dutchie' ? 'MI' : 'CA',
+					medicalCardState: target.medicalState,
 					medicalProfileVerified: record.medicalProfileVerified,
 					target: { storefrontUrl, instanceId: target.instanceId, facilityId: target.facilityId, method: 'pickup' },
 				})
@@ -101,7 +103,7 @@ for (const target of selectedTargets) {
 				}
 				await expect(checkout.displayedFirstName).toHaveText(customerName)
 				await expect(checkout.displayedLastName).toHaveText(customerName)
-				assertStageUrl(page.url())
+				assertEnvironmentUrl(page.url(), environment)
 				await expect(checkout.orderReviewSection).toBeVisible()
 				await checkout.passwordCheckoutField.fill(process.env.CHECKOUT_PASSWORD!)
 				await checkout.submitPasswordButton.click()

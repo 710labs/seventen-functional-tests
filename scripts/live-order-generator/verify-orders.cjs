@@ -1,6 +1,6 @@
 const fs = require('node:fs')
 const path = require('node:path')
-const { STAGE_URL, selectTargets, transmissionProblem } = require('../../support/live-order-generator/targets.cjs')
+const { getEnvironment, resultDirectory, selectTargets, transmissionProblem } = require('../../support/live-order-generator/targets.cjs')
 const { posOrderDetails, externalOrderId, safePosOrderUrl } = require('../../support/live-order-generator/pos-links.cjs')
 const { orderProfiles, isCustomerName } = require('../../support/live-order-generator/profiles.cjs')
 const { readBatch } = require('../../support/live-order-generator/batch.cjs')
@@ -10,7 +10,7 @@ const delay = milliseconds => new Promise(resolve => setTimeout(resolve, millise
 
 // This uses the same reported transmission contract as the other health checks.
 // Never persist response bodies or errors, which may include the auth query string.
-async function verifyRecord(record, target, { auth, fetchImpl = globalThis.fetch, now = Date.now,
+async function verifyRecord(record, target, { environment = getEnvironment(), auth, fetchImpl = globalThis.fetch, now = Date.now,
 	sleep = delay, timeoutMs = 90000, intervalMs = 5000, save = () => {} } = {}) {
 	record.status = 'created'
 	record.phase = 'verification'
@@ -19,14 +19,14 @@ async function verifyRecord(record, target, { auth, fetchImpl = globalThis.fetch
 	record.externalId = externalOrderId(record.externalId)
 	record.posOrderUrl = record.externalId ? safePosOrderUrl(record.posOrderUrl, target.pos) : null
 	record.verification = { source: 'persy-qa-orders', attempts: 0, confirmed: false,
-		reason: auth?.trim() ? 'POS API verification timed out' : 'Missing Stage QA authentication' }
+		reason: auth?.trim() ? 'POS API verification timed out' : 'Missing QA authentication' }
 	save()
 	if (!auth?.trim()) return false
 	const deadline = now() + timeoutMs
 	while (now() < deadline) {
 		record.verification.attempts++
 		try {
-			const url = new URL('/wp-content/plugins/persy/interface/qa/orders/', STAGE_URL)
+			const url = new URL('/wp-content/plugins/persy/interface/qa/orders/', environment.url)
 			url.searchParams.set('auth', auth)
 			url.searchParams.set('id', record.orderId)
 			const response = await fetchImpl(url.href, { method: 'GET', redirect: 'error',
@@ -35,7 +35,7 @@ async function verifyRecord(record, target, { auth, fetchImpl = globalThis.fetch
 				record.verification.reason = 'POS API returned an unsuccessful HTTP response'
 			} else {
 				const body = await response.json()
-				const details = posOrderDetails(body, target)
+				const details = posOrderDetails(body, target, process.env, environment)
 				if (details.externalId) {
 					record.posOrderUrl = details.posOrderUrl || (record.externalId === details.externalId ? record.posOrderUrl : null)
 					record.externalId = details.externalId
@@ -59,11 +59,11 @@ async function verifyRecord(record, target, { auth, fetchImpl = globalThis.fetch
 	return false
 }
 
-async function verifyOrders({ directory = path.resolve('output/live-order-generator'),
-	selection = process.env.LIVE_ORDER_POS || 'all', auth = process.env.LIVE_STAGE_QA_AUTH, ...options } = {}) {
+async function verifyOrders({ environment = getEnvironment(), directory = resultDirectory(environment),
+	selection = process.env.LIVE_ORDER_POS || 'all', auth = process.env[environment.authKey], ...options } = {}) {
 	const batch = readBatch(directory)
-	if (!batch) throw new Error('Missing batch manifest')
-	const entries = selectTargets(selection).flatMap(target => orderProfiles.map(profile => {
+	if (!batch || batch.environment !== environment.id) throw new Error('Missing or mismatched batch environment')
+	const entries = selectTargets(selection, environment).flatMap(target => orderProfiles.map(profile => {
 		const file = path.join(directory, `${target.pos}-${profile.sequence}.json`)
 		let record
 		try { record = JSON.parse(fs.readFileSync(file, 'utf8')) } catch { return null }
@@ -74,15 +74,16 @@ async function verifyOrders({ directory = path.resolve('output/live-order-genera
 		// Only query IDs captured from this batch's intended checkout. Never use
 		// the latest orders or submit another order to replace a failed attempt.
 		if (!record || !['created', 'verified'].includes(record.status) ||
+			(record.environment || 'live-stage') !== environment.id ||
 			!/^\d+$/.test(String(record.orderId || '')) || ids.filter(id => id === String(record.orderId)).length !== 1 ||
 			record.pos !== target.pos || record.instanceId !== target.instanceId || record.sequence !== profile.sequence ||
 			record.batchId !== batch.batchId || record.userType !== profile.userType ||
 			record.medicalProfileVerified !== (profile.userType === 'med') ||
 			!isCustomerName(record.customerName, target.pos, profile, batch.batchId)) return
-		await verifyRecord(record, target, { ...options, auth,
+		await verifyRecord(record, target, { ...options, environment, auth,
 			save: () => fs.writeFileSync(file, JSON.stringify(record, null, 2) + '\n') })
 	}))
-	return summarize(directory, selection)
+	return summarize(directory, selection, environment)
 }
 
 if (require.main === module) {

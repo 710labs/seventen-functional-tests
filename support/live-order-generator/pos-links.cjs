@@ -1,4 +1,5 @@
 const providerDomains = { dutchie: 'dutchie.com', blaze: 'blaze.me', treez: 'treez.io', meadow: 'getmeadow.com' }
+const { getEnvironment } = require('./targets.cjs')
 
 function externalOrderId(value) {
 	if (typeof value !== 'string' && typeof value !== 'number') return null
@@ -20,13 +21,13 @@ function safePosOrderUrl(raw, pos) {
 	} catch { return null }
 }
 
-function configuredPosOrderUrl(id, pos, env = process.env) {
-	const template = env[`LIVE_STAGE_${pos.toUpperCase()}_ORDER_URL_TEMPLATE`]
+function configuredPosOrderUrl(id, pos, env = process.env, environment = getEnvironment()) {
+	const template = env[`${environment.variablePrefix}_${pos.toUpperCase()}_ORDER_URL_TEMPLATE`]
 	if (!id || typeof template !== 'string' || !template.includes('{externalId}')) return null
 	return safePosOrderUrl(template.split('{externalId}').join(encodeURIComponent(id)), pos)
 }
 
-function posOrderDetails(body, target, env = process.env) {
+function posOrderDetails(body, target, env = process.env, environment = getEnvironment()) {
 	const type = String(body?.instanceType || '').trim().toLowerCase()
 	if (String(body?.instanceId ?? body?.instanceID ?? '') !== target.instanceId ||
 		!new RegExp(`^${target.pos}(?:$|[^a-z])`).test(type)) {
@@ -35,7 +36,7 @@ function posOrderDetails(body, target, env = process.env) {
 	const id = externalOrderId(body.externalId ?? body.externalID)
 	const suppliedUrl = [body.posOrderUrl, body.posOrderURL, body.externalUrl, body.externalURL]
 		.map(url => safePosOrderUrl(url, target.pos)).find(Boolean)
-	return { externalId: id, posOrderUrl: id ? suppliedUrl || configuredPosOrderUrl(id, target.pos, env) : null }
+	return { externalId: id, posOrderUrl: id ? suppliedUrl || configuredPosOrderUrl(id, target.pos, env, environment) : null }
 }
 
 module.exports = { externalOrderId, safePosOrderUrl, configuredPosOrderUrl, posOrderDetails }

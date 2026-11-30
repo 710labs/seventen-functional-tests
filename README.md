@@ -271,7 +271,7 @@ keep the existing timer visibility check.
 
 All previously scheduled end-to-end and POS checks run from
 `.github/workflows/daily-system-health.yml` at 10:17 UTC each day. The workflow accounts for
-23 required checks, publishes one GitHub summary, and sends one Slack digest. A missing result is
+24 required checks, publishes one GitHub summary, and sends one Slack digest. A missing result is
 treated as a failure so a cancelled runner or broken setup cannot appear healthy. A test that
 succeeds on retry is counted as passed and appears green. The question mark is reserved for a
 configured check whose result is missing or unrecognized; a dash means no check is configured for
@@ -293,12 +293,15 @@ Slack webhook during this workflow; only the final aggregate job can post to Sla
 The legacy workflows remain available through `workflow_dispatch` for focused reruns and rollback,
 but no longer contain active schedules.
 
-Daily health also runs the Live Stage order generator after the existing Stage smoke/POS checks:
-one new Rec and one new Med order for each of Dutchie, Blaze, Treez, and Meadow. After Playwright
-finishes, it polls the Persy QA orders API using each captured Woo order ID and requires the
+Daily health also runs the Live POS order generator on **Dev and Stage**, after each environment's
+existing smoke/POS checks: one new Rec and one new Med order for each of Dutchie, Blaze, Treez,
+and Meadow (eight per environment, sixteen total). Each environment has its own confirmed sandbox
+store/POS mapping in `support/live-order-generator/targets.cjs`. After Playwright finishes, it
+polls the Persy QA orders API using each
+captured Woo order ID and requires the
 expected POS instance/type and an external order ID with `outcome: success`. Missing orders or
 unconfirmed transmissions fail the batch and daily health. The single daily Slack digest includes
-the shared batch ID and eight compact Woo/POS order rows.
+separate Dev/Stage batches and compact Woo/POS order rows.
 
 Health aggregation tests:
 
@@ -554,10 +557,11 @@ Use the following GH Actions API requests to view workflows and create dispatch 
 
 [710Labs Github Actions API Triggers](https://documenter.getpostman.com/view/11482169/UVeDuTqj#c3365b2e-43d5-4c4f-adc6-5fd463c523e6)
 
-## Live Stage order generator
+## Live POS order generator
 
-Use **Live - Stage - Order Generator** in GitHub Actions to manually create two
+Use **Live - POS Daily Generator** in GitHub Actions to manually create two
 pickup orders per POS: one Rec and one Med (Dutchie, Blaze, Treez, and Meadow;
-eight orders total).
-The same generator runs each day through **Daily System Health**.
+eight orders per selected environment). Choose `target_environment` as `live-stage` (default)
+or `live-dev`. **Daily System Health** calls both environments each day using their configured
+sandbox store mappings.
 See [setup, store mappings, and result handling](docs/live-stage-order-generator.md).

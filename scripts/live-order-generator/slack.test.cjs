@@ -101,7 +101,7 @@ test('partial failures, corrupt evidence, and setup failures still account for e
 	assert.match(buildSlackMessage(result, { jobStatus: 'cancelled' }).text, /CANCELLED/)
 	assert.match(buildSlackMessage({ ...result, status: 'passed' }, { jobStatus: 'failure' }).text, /FAILED/)
 	const ambiguous = { ...result, orders: [{ ...result.orders[0], status: 'submitting', phase: 'submission', orderId: null }] }
-	assert.match(buildSlackMessage(ambiguous).text, /Inspect Stage before rerunning/)
+	assert.match(buildSlackMessage(ambiguous).text, /Inspect Live Stage before rerunning/)
 	assert.equal(buildSlackMessage(ambiguous).blocks.filter(block => block.type === 'context').length, 1)
 })
 

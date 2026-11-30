@@ -1,8 +1,11 @@
-name: Live - Stage - Order Generator
+name: Live - POS Daily Generator
 
 on:
   workflow_call:
     inputs:
+      target_environment:
+        type: string
+        default: live-stage
       pos:
         type: string
         default: all
@@ -14,6 +17,14 @@ on:
         default: true
   workflow_dispatch:
     inputs:
+      target_environment:
+        description: Live environment for the order batch
+        type: choice
+        required: true
+        default: live-stage
+        options:
+          - live-stage
+          - live-dev
       notify_slack:
         description: Send the order batch summary to Slack
         type: boolean
@@ -33,24 +44,32 @@ on:
 permissions:
   contents: read
 
-# Serialize across branches as well as runs so sandbox inventory is shared safely.
+# Serialize both environments and branches: they may share upstream POS sandboxes.
+# Retain the existing group so manual Stage runs also share the lock.
 concurrency:
   group: live-stage-order-generator
   cancel-in-progress: false
 
 jobs:
   generate:
-    name: Generate one Rec and one Med order per POS on Live Stage
+    name: Generate Rec/Med orders — ${{ inputs.target_environment }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
-      ENV_ID: live-stage
-      ENV: live-stage live-stage.710labs.com
+      ENV_ID: ${{ inputs.target_environment }}
+      ENV: ${{ format('{0} {0}.710labs.com', inputs.target_environment) }}
+      LIVE_ORDER_ENV: ${{ inputs.target_environment }}
+      LIVE_ORDER_RESULT_DIRECTORY: output/live-order-generator/${{ inputs.target_environment }}
       LIVE_ORDER_POS: ${{ inputs.pos }}
       ALWAYS_ON_PASSWORD: ${{ secrets.ALWAYS_ON_PASSWORD }}
       CHECKOUT_PASSWORD: ${{ secrets.CHECKOUT_PASSWORD }}
       RECAPTCHA_BYPASS: ${{ secrets.RECAPTCHA_BYPASS }}
-      LIVE_STAGE_QA_AUTH: ${{ secrets.LIVE_STAGE_QA_AUTH }}
+      LIVE_STAGE_QA_AUTH: ${{ inputs.target_environment == 'live-stage' && secrets.LIVE_STAGE_QA_AUTH || '' }}
+      LIVE_DEV_QA_AUTH: ${{ inputs.target_environment == 'live-dev' && secrets.LIVE_DEV_QA_AUTH || '' }}
+      LIVE_DEV_DUTCHIE_ORDER_URL_TEMPLATE: ${{ vars.LIVE_DEV_DUTCHIE_ORDER_URL_TEMPLATE }}
+      LIVE_DEV_BLAZE_ORDER_URL_TEMPLATE: ${{ vars.LIVE_DEV_BLAZE_ORDER_URL_TEMPLATE }}
+      LIVE_DEV_TREEZ_ORDER_URL_TEMPLATE: ${{ vars.LIVE_DEV_TREEZ_ORDER_URL_TEMPLATE }}
+      LIVE_DEV_MEADOW_ORDER_URL_TEMPLATE: ${{ vars.LIVE_DEV_MEADOW_ORDER_URL_TEMPLATE }}
       LIVE_STAGE_DUTCHIE_ORDER_URL_TEMPLATE: ${{ vars.LIVE_STAGE_DUTCHIE_ORDER_URL_TEMPLATE }}
       LIVE_STAGE_BLAZE_ORDER_URL_TEMPLATE: ${{ vars.LIVE_STAGE_BLAZE_ORDER_URL_TEMPLATE }}
       LIVE_STAGE_TREEZ_ORDER_URL_TEMPLATE: ${{ vars.LIVE_STAGE_TREEZ_ORDER_URL_TEMPLATE }}
@@ -62,17 +81,26 @@ jobs:
         with:
           node-version: '22.13.0'
           cache: npm
-      - name: Validate required secrets
+      - name: Validate environment, sandbox targets, and required secrets
         env:
           SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
           SEND_ORDER_SLACK: ${{ inputs.notify_slack }}
         run: |
           node - <<'NODE'
-          const required = ['ALWAYS_ON_PASSWORD', 'CHECKOUT_PASSWORD', 'LIVE_STAGE_QA_AUTH']
+          const { getEnvironment, selectTargets } = require('./support/live-order-generator/targets.cjs')
+          let environment
+          try {
+            environment = getEnvironment()
+            selectTargets(process.env.LIVE_ORDER_POS || 'all', environment)
+          } catch (error) {
+            console.error(error.message)
+            process.exit(1)
+          }
+          const required = ['ALWAYS_ON_PASSWORD', 'CHECKOUT_PASSWORD', environment.authKey]
           if (process.env.SEND_ORDER_SLACK === 'true') required.push('SLACK_WEBHOOK_URL')
           for (const key of required) {
             if (!process.env[key]?.trim()) {
-              console.error(`Missing required Stage generator secret: ${key}`)
+              console.error(`Missing required generator secret: ${key}`)
               process.exitCode = 1
             }
           }
@@ -91,8 +119,8 @@ jobs:
           secret-key: ${{ secrets.S3_SECRET }}
       - name: Install Chromium
         run: npx playwright install --with-deps chromium
-      - name: Place and verify Stage orders
-        run: npm run live:stage:generate-orders
+      - name: Place and verify orders in the selected environment
+        run: npm run live:generate-orders
       - name: Summarize orders and require complete POS coverage
         if: always()
         run: node scripts/live-order-generator/summarize.cjs
@@ -100,11 +128,11 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: live-stage-generated-orders-${{ github.run_id }}-${{ github.run_attempt }}
+          name: ${{ inputs.target_environment }}-generated-orders-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
-            output/live-order-generator/batch.json
-            output/live-order-generator/orders.json
-            output/live-order-generator/summary.md
+            ${{ env.LIVE_ORDER_RESULT_DIRECTORY }}/batch.json
+            ${{ env.LIVE_ORDER_RESULT_DIRECTORY }}/orders.json
+            ${{ env.LIVE_ORDER_RESULT_DIRECTORY }}/summary.md
           if-no-files-found: warn
           retention-days: 14
       - name: Write Daily System Health batch result
@@ -116,8 +144,8 @@ jobs:
         if: always() && inputs.publish_health
         uses: actions/upload-artifact@v4
         with:
-          name: health-result-live-stage-order-generator
-          path: health-results/live-stage-order-generator.json
+          name: health-result-${{ inputs.target_environment }}-order-generator
+          path: health-results/${{ inputs.target_environment }}-order-generator.json
           if-no-files-found: warn
           retention-days: 7
       - name: Send all order results to Slack

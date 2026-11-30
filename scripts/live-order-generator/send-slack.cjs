@@ -1,5 +1,5 @@
-const path = require('node:path')
 const { summarize } = require('./summarize.cjs')
+const { getEnvironment, resultDirectory } = require('../../support/live-order-generator/targets.cjs')
 
 const escapeSlack = value => String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 
@@ -12,7 +12,8 @@ function buildSlackMessage(result, { jobStatus = 'success', runUrl = null } = {}
 	const status = jobStatus === 'cancelled' ? 'CANCELLED' : result.status === 'passed' && jobStatus === 'success' ? 'PASSED' : 'FAILED'
 	const created = new Set(result.orders.map(order => order.orderId).filter(Boolean)).size
 	const verified = result.orders.filter(order => order.status === 'verified').length
-	const heading = `Live Stage — Order Generator — ${status}`
+	const environment = getEnvironment(result.environment)
+	const heading = `${environment.label} — Order Generator — ${status}`
 	const counts = `${result.orders.length} requested • ${created} created • ${verified} POS verified`
 	const overview = result.batchId ? `Batch \`${result.batchId}\` · ${counts}` : counts
 	const rows = result.orders.map(order => {
@@ -33,7 +34,7 @@ function buildSlackMessage(result, { jobStatus = 'success', runUrl = null } = {}
 		else rowSections[last] += `\n${row}`
 	}
 	const note = result.orders.some(order => order.status === 'submitting')
-		? '⚠️ An order may have been submitted without a captured ID. Inspect Stage before rerunning.' : null
+		? `⚠️ An order may have been submitted without a captured ID. Inspect ${environment.label} before rerunning.` : null
 	return {
 		text: [heading, overview, ...rows, ...(note ? [note] : []), ...(runUrl ? [`Full report: ${runUrl}`] : [])].join('\n'),
 		unfurl_links: false,
@@ -64,14 +65,15 @@ async function sendSlack(message, webhookUrl, fetchImpl = globalThis.fetch) {
 }
 
 async function main() {
-	const result = summarize(path.resolve('output/live-order-generator'), process.env.LIVE_ORDER_POS || 'all')
+	require('dotenv').config()
+	const result = summarize(resultDirectory(), process.env.LIVE_ORDER_POS || 'all')
 	const message = buildSlackMessage(result, { jobStatus: process.env.GENERATOR_JOB_STATUS || 'success', runUrl: workflowRunUrl() })
 	await sendSlack(message, process.env.SLACK_WEBHOOK_URL)
-	console.log('Live Stage order generator Slack summary sent.')
+	console.log('Live order generator Slack summary sent.')
 }
 
 if (require.main === module) main().catch(() => {
-	console.error('Live Stage order generator Slack delivery failed. Check SLACK_WEBHOOK_URL and Slack availability.')
+	console.error('Live order generator Slack delivery failed. Check SLACK_WEBHOOK_URL and Slack availability.')
 	process.exitCode = 1
 })
 

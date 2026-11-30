@@ -1,22 +1,52 @@
+const path = require('node:path')
 const STAGE_URL = 'https://live-stage.710labs.com'
+const DEV_URL = 'https://live-dev.710labs.com'
 const ORDERS_PER_POS = 2
 const targets = [
-	{ pos: 'dutchie', store: '710 Labs - MI Sandbox', slug: 'test-facility', instanceId: '10', facilityId: '13' },
-	{ pos: 'blaze', store: 'Spaceflyt - Culver City', slug: 'spaceflyt-culver-city', instanceId: '4', facilityId: '3' },
-	{ pos: 'treez', store: 'Sticky Thumb - South SF', slug: 'sticky-thumb-south-sf', instanceId: '15', facilityId: '10' },
-	{ pos: 'meadow', store: 'The Artist Tree - Beverly Hills', slug: 'the-artist-tree-beverly-hills', instanceId: '19', facilityId: '6' },
+	{ pos: 'dutchie', store: '710 Labs - MI Sandbox', slug: 'test-facility', instanceId: '10', facilityId: '13', medicalState: 'MI' },
+	{ pos: 'blaze', store: 'Spaceflyt - Culver City', slug: 'spaceflyt-culver-city', instanceId: '4', facilityId: '3', medicalState: 'CA' },
+	{ pos: 'treez', store: 'Sticky Thumb - South SF', slug: 'sticky-thumb-south-sf', instanceId: '15', facilityId: '10', medicalState: 'CA' },
+	{ pos: 'meadow', store: 'The Artist Tree - Beverly Hills', slug: 'the-artist-tree-beverly-hills', instanceId: '19', facilityId: '6', medicalState: 'CA' },
+]
+// Live Dev has its own store and POS database. These sandbox connections were
+// confirmed separately; facility IDs come from the stores' pickup controls.
+const devTargets = [
+	{ pos: 'dutchie', store: '710 Labs - Culver City', slug: '710-labs-culver-city', instanceId: '8', facilityId: '1', medicalState: 'CA' },
+	{ pos: 'blaze', store: 'March and Ash - Mission Valley', slug: 'march-and-ash-mill-valley', instanceId: '3', facilityId: '2', medicalState: 'CO' },
+	{ pos: 'treez', store: 'Tropicanna - Santa Ana (Treez v3)', slug: 'tropicanna-santa-ana-prod-live', instanceId: '17', facilityId: '5', medicalState: 'CA' },
+	{ pos: 'meadow', store: '710 Labs - Los Angeles', slug: '710-labs-los-angeles', instanceId: '22', facilityId: '23', medicalState: 'CA' },
 ]
 
-function selectTargets(selection = 'all') {
-	const selected = selection === 'all' ? targets : targets.filter(target => target.pos === selection)
-	if (!selected.length) throw new Error('Unknown Live Stage POS selection')
+function getEnvironment(id = process.env.LIVE_ORDER_ENV || 'live-stage') {
+	if (!['live-dev', 'live-stage'].includes(id)) throw new Error('Order generation requires live-dev or live-stage')
+	const name = id === 'live-dev' ? 'Dev' : 'Stage'
+	return { id, label: `Live ${name}`, url: id === 'live-dev' ? DEV_URL : STAGE_URL,
+		authKey: `LIVE_${name.toUpperCase()}_QA_AUTH`, variablePrefix: `LIVE_${name.toUpperCase()}` }
+}
+
+function resultDirectory(environment = getEnvironment(), env = process.env) {
+	return path.resolve(env.LIVE_ORDER_RESULT_DIRECTORY || `output/live-order-generator/${environment.id}`)
+}
+
+function environmentTargets(environment = getEnvironment()) {
+	return getEnvironment(environment.id).id === 'live-dev' ? devTargets : targets
+}
+
+function selectTargets(selection = 'all', environment = getEnvironment()) {
+	const available = environmentTargets(environment)
+	const selected = selection === 'all' ? available : available.filter(target => target.pos === selection)
+	if (!selected.length) throw new Error('Unknown Live POS selection')
 	return selected
 }
 
 function assertStageUrl(raw) {
+	return assertEnvironmentUrl(raw, getEnvironment('live-stage'))
+}
+
+function assertEnvironmentUrl(raw, environment = getEnvironment()) {
 	const url = new URL(raw)
-	if (url.origin !== STAGE_URL || url.username || url.password) {
-		throw new Error('Order generator is restricted to https://live-stage.710labs.com')
+	if (url.origin !== environment.url || url.username || url.password) {
+		throw new Error(`Order generator is restricted to ${environment.url}`)
 	}
 	return url
 }
@@ -33,4 +63,5 @@ function transmissionProblem(body, target) {
 	return null
 }
 
-module.exports = { STAGE_URL, ORDERS_PER_POS, targets, selectTargets, assertStageUrl, transmissionProblem }
+module.exports = { STAGE_URL, DEV_URL, ORDERS_PER_POS, targets, getEnvironment, resultDirectory,
+	environmentTargets, selectTargets, assertStageUrl, assertEnvironmentUrl, transmissionProblem }
