@@ -6,6 +6,7 @@ const { testId } = require('../security/public-summary-reporter.cjs')
 const { runStatus, readHostedReportSummary } = require('../../scripts/security/summary')
 const { failureLabel, testFailure } = require('../../scripts/security/failure-diagnostics')
 const { reportingOutcome, isQueuedTest, QUEUEIT_REASON } = require('../../scripts/security/queueit-status')
+const { isInventorySkipped, INVENTORY_REASON } = require('../../scripts/security/inventory-status')
 
 type Outcome = 'passed' | 'failed' | 'skipped'
 
@@ -22,7 +23,7 @@ class HealthJsonReporter implements Reporter {
 		const outputFile = process.env.HEALTH_RESULT_FILE
 		if (!outputFile) return
 
-		const counts: Record<Outcome, number> & { queued?: number } = {
+		const counts: Record<Outcome, number> & { queued?: number; inventorySkipped?: number } = {
 			passed: 0,
 			failed: 0,
 			skipped: 0,
@@ -41,11 +42,14 @@ class HealthJsonReporter implements Reporter {
 			} else if (outcome === 'flaky') {
 				// A retry recovered the test, so health reporting treats the final outcome as passed.
 				counts.passed++
-			} else counts.skipped++
+			} else {
+				counts.skipped++
+				if (isInventorySkipped(test)) counts.inventorySkipped = (counts.inventorySkipped || 0) + 1
+			}
 		}
 
 		const executed = counts.passed + counts.failed + (counts.queued || 0)
-		if (executed === 0) failures.push('No tests executed.')
+		if (executed === 0 && !counts.inventorySkipped) failures.push('No tests executed.')
 		const hostedReport = readHostedReportSummary()
 		if (hostedReport?.failed) failures.push('Hosted Playwright report upload was incomplete.')
 		const status = runStatus(hostedReport?.failed ? 'failed' : result.status, counts)
@@ -62,6 +66,7 @@ class HealthJsonReporter implements Reporter {
 			group: process.env.HEALTH_CHECK_GROUP,
 			status,
 			...(counts.queued ? { queueSummary: QUEUEIT_REASON } : {}),
+			...(counts.inventorySkipped ? { skipSummary: INVENTORY_REASON } : {}),
 			startedAt: new Date(this.startedAt).toISOString(),
 			finishedAt: new Date().toISOString(),
 			durationSeconds: Math.round((Date.now() - this.startedAt) / 1000),

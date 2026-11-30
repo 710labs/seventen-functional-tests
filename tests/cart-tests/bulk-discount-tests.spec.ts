@@ -12,6 +12,7 @@ import { ShopPage, ProductInventoryUnavailableError, type CategoryProductCandida
 import { CartPage } from '../../models/cart-page'
 import { CheckoutPage } from '../../models/checkout-page'
 import { OrderReceivedPage } from '../../models/order-recieved-page'
+import { skipUnavailableListInventory } from '../../support/list-inventory'
 
 const rules = require('../../support/bulk-discounts/rules.json')
 const { expectedCart: calculateExpectedCart } = require('../../support/bulk-discounts/oracle.cjs')
@@ -143,7 +144,7 @@ for (const profile of bulkStateProfiles) {
 
 		async function catalogue(): Promise<CategoryProductCandidate[]> {
 			if (!await shop.openStorefrontForFulfillment(profile.fulfillment, { allowEmpty: isProduction })) {
-				notApplicable('The signed-in shop currently has no product menu, fulfillment controls, or advertised bulk offers')
+				skipUnavailableListInventory()
 			}
 			const storeLabel = await shop.getFulfillmentLabel()
 			test.info().annotations.push({ type: 'fulfillment-store', description: storeLabel })
@@ -161,6 +162,7 @@ for (const profile of bulkStateProfiles) {
 			test.info().annotations.push({ type: 'bulk-rules', description: liveRules.bulkRules
 				.map(rule => `${rule.categoryName}: ${rule.enabled === false ? 'no bulk discount' : 'enabled'}`).join(', ') })
 			if (isProduction && !liveRules.bulkRules.some(rule => rule.enabled)) {
+				if (!products.length && !(await shop.getAddableStorefrontProducts(profile.usage)).length) skipUnavailableListInventory()
 				notApplicable('The selected shop has no advertised bulk discounts on addable products (including exclusive or bundle-only drops)')
 			}
 			for (const product of products) {
@@ -218,6 +220,7 @@ for (const profile of bulkStateProfiles) {
 				return { lines, products }
 			} catch (error) {
 				if (!(isStage || isProduction) || !(error instanceof ScenarioInventoryUnavailableError || error instanceof ProductInventoryUnavailableError)) throw error
+				if (isProduction) skipUnavailableListInventory(undefined, true)
 				return notApplicable(error.message)
 			}
 		}

@@ -79,7 +79,7 @@ async function verifyOrders({ environment = getEnvironment(), directory = result
 			record.pos !== target.pos || record.instanceId !== target.instanceId || record.sequence !== profile.sequence ||
 			record.batchId !== batch.batchId || record.userType !== profile.userType ||
 			record.medicalProfileVerified !== (profile.userType === 'med') ||
-			!isCustomerName(record.customerName, target.pos, profile, batch.batchId)) return
+			!isCustomerName(record.customerName, target.pos, profile, batch.batchId, environment)) return
 		await verifyRecord(record, target, { ...options, environment, auth,
 			save: () => fs.writeFileSync(file, JSON.stringify(record, null, 2) + '\n') })
 	}))

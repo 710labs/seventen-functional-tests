@@ -2,6 +2,18 @@
 
 ## Production: follow the selected shop's advertised offers
 
+List checkout tests now skip when there is no eligible in-stock inventory to
+build a cart, including a recreational customer seeing only a sold-out medical
+bundle. Eligible Waitlist signups still run first. Rejected Waitlist submissions,
+HTTP errors, missing cart confirmations and other checkout failures remain failures.
+The skip uses a fixed `inventory-unavailable` annotation and the public reason:
+“There were no products in stock on the page for this customer.” Both the individual
+Slack report and Daily System Health digest include that reason and skip counts.
+A run containing only verified inventory skips exits successfully with a `skipped`
+status; ordinary unannotated all-skipped/empty runs still fail, and stock skips
+cannot conceal an earlier failed attempt. Production bulk cases also use this
+status when stock or the authenticated product menu is absent.
+
 Production bulk coverage is now included in the existing CA, CO, FL, MI and NJ
 `smoke:test:prod:STATE` commands. The manual smoke/build-validation workflows and
 the four existing List production daily health lanes use those commands. Florida

@@ -33,14 +33,14 @@ function summarize(directory, selection = 'all', environment = getEnvironment())
 				}
 			} catch { record = {}; invalidEvidence = true }
 			// Preserve the actual account name; do not generate a new ID at reporting time.
-			const customerName = isCustomerName(record.customerName, target.pos, profile) ? record.customerName : null
+			const customerName = isCustomerName(record.customerName, target.pos, profile, undefined, environment) ? record.customerName : null
 			const orderId = /^\d+$/.test(String(record.orderId || '')) ? String(record.orderId) : null
 			const statuses = ['started', 'submitting', 'created', 'verified', 'failed-before-submit']
 			let status = statuses.includes(record.status) ? record.status : 'not-started'
 			const matchesTarget = (record.environment || 'live-stage') === environment.id &&
 				record.instanceId === target.instanceId && record.pos === target.pos && record.sequence === sequence
 			const matchesBatch = !invalidBatch && (batch
-				? record.batchId === batch.batchId && isCustomerName(record.customerName, target.pos, profile, batch.batchId)
+				? record.batchId === batch.batchId && isCustomerName(record.customerName, target.pos, profile, batch.batchId, environment)
 				: record.batchId == null)
 			const matchesProfile = record.userType === userType && customerName !== null &&
 				record.medicalProfileVerified === (userType === 'med')

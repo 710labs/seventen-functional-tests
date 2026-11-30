@@ -29,7 +29,7 @@ function fixture(t) {
 	for (const target of devTargets) for (const profile of orderProfiles) {
 		fs.writeFileSync(path.join(directory, `${target.pos}-${profile.sequence}.json`), JSON.stringify({
 			...target, environment: dev.id, batchId, sequence: profile.sequence, userType: profile.userType,
-			customerName: customerName(target.pos, profile, batchId), medicalProfileVerified: profile.userType === 'med',
+			customerName: customerName(target.pos, profile, batchId, dev), medicalProfileVerified: profile.userType === 'med',
 			orderId: String(orderId++), status: 'created', phase: 'verification',
 		}))
 	}
@@ -55,8 +55,24 @@ test('Dev uses the confirmed sandbox mappings and medical states for each store'
 		['meadow', '710-labs-los-angeles', '22', '23', 'CA'],
 	])
 	assert.deepEqual(selectTargets('blaze', dev).map(target => target.instanceId), ['3'])
-	assert.deepEqual(selectTargets('blaze', stage).map(target => target.instanceId), ['4'])
+	assert.deepEqual(selectTargets('blaze', stage).map(target => target.instanceId), ['3'])
 	assert.equal(selectTargets('all', dev).length * orderProfiles.length, 8)
+})
+
+test('customer names identify Dev versus Stage and a wrong environment cannot satisfy order evidence', () => {
+	for (const pos of ['dutchie', 'blaze', 'treez', 'meadow']) for (const profile of orderProfiles) {
+		const devName = customerName(pos, profile, 'A7K2Q9', dev)
+		const stageName = customerName(pos, profile, 'A7K2Q9', stage)
+		assert.match(devName, /^710_DEV_/)
+		assert.match(stageName, /^710_STG_/)
+		assert.equal(devName.length, 20)
+		assert.equal(stageName.length, 20)
+		const { isCustomerName } = require('../../support/live-order-generator/profiles.cjs')
+		assert.equal(isCustomerName(devName, pos, profile, 'A7K2Q9', dev), true)
+		assert.equal(isCustomerName(stageName, pos, profile, 'A7K2Q9', stage), true)
+		assert.equal(isCustomerName(devName, pos, profile, 'A7K2Q9', stage), false)
+		assert.equal(isCustomerName(stageName, pos, profile, undefined, dev), false)
+	}
 })
 
 test('Dev launcher persists its environment and passes it to both checkout and API verification', t => {
@@ -100,9 +116,10 @@ test('Dev uses only Dev authentication, exact Dev POS IDs, and Dev Woo links', a
 	assert.doesNotMatch(JSON.stringify(result), /DEV_AUTH|STAGE_AUTH/)
 })
 
-test('a successful response for the same provider on a Stage instance cannot verify a Dev order', async () => {
+test('a different local POS instance cannot verify a Dev order', async () => {
 	for (const target of devTargets) {
 		const stageTarget = selectTargets(target.pos, stage)[0]
+		if (stageTarget.instanceId === target.instanceId) continue
 		let time = 0
 		const record = { environment: 'live-dev', orderId: '100', status: 'created' }
 		const confirmed = await verifyRecord(record, target, { environment: dev, auth: 'DEV_AUTH',

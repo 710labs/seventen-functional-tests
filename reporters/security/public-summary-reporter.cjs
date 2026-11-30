@@ -5,6 +5,7 @@ const { assertRecordingOff } = require('../../scripts/security/recording-policy'
 const { runStatus } = require('../../scripts/security/summary')
 const { testFailure } = require('../../scripts/security/failure-diagnostics')
 const { reportingOutcome, isQueuedTest } = require('../../scripts/security/queueit-status')
+const { isInventorySkipped } = require('../../scripts/security/inventory-status')
 const { readSession } = require('../../scripts/hosted-reports/session')
 const { HostedReport } = require('../../scripts/hosted-reports/report')
 
@@ -49,6 +50,7 @@ class PublicSummaryReporter {
 		const tests = [...this.tests.values()].map(({ test, durationMs, retries }) => {
 			const status = isQueuedTest(test) ? 'queued' : outcomes[reportingOutcome(test)] || 'failed'
 			counts[status] = (counts[status] || 0) + 1
+			if (isInventorySkipped(test)) counts.inventorySkipped = (counts.inventorySkipped || 0) + 1
 			return { id: testId(test), status, durationMs, retries,
 				...(['failed', 'flaky'].includes(status) ? { failure: testFailure(test) } : {}) }
 		})
@@ -63,7 +65,7 @@ class PublicSummaryReporter {
 			fs.writeFileSync(process.env.PUBLIC_SUMMARY_FILE, JSON.stringify(summary) + '\n', { mode: 0o600 })
 		}
 		console.log(JSON.stringify(summary))
-		return { status: summary.status === 'queued' ? 'passed' : summary.status }
+		return { status: ['queued', 'skipped'].includes(summary.status) ? 'passed' : summary.status }
 	}
 }
 module.exports = PublicSummaryReporter

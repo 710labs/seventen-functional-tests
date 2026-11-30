@@ -7,7 +7,7 @@ import { LiveNonProdCheckoutPage } from '../../models/always-on/live-nonprod-che
 import { OrderConfirmationPage } from '../../models/always-on/order-confirmation'
 import { configureMedicalProfile } from '../../support/live-order-generator/medical-profile'
 
-const { getEnvironment, resultDirectory: resolveResultDirectory, selectTargets, assertEnvironmentUrl } =
+const { getEnvironment, resultDirectory: resolveResultDirectory, selectTargets, assertEnvironmentUrl, pickupFacilityId } =
 	require('../../support/live-order-generator/targets.cjs')
 const { orderProfiles, customerName: buildCustomerName } = require('../../support/live-order-generator/profiles.cjs')
 const { assertBatchId, readBatch } = require('../../support/live-order-generator/batch.cjs')
@@ -33,12 +33,12 @@ for (const target of selectedTargets) {
 	for (const profile of orderProfiles) {
 		const { sequence, userType } = profile
 		test(`${target.pos} — ${target.store} — ${profile.label} order`, async ({ page }) => {
-			const customerName = buildCustomerName(target.pos, profile, batchId)
+			const customerName = buildCustomerName(target.pos, profile, batchId, environment)
 			const recordFile = path.join(resultDirectory, `${target.pos}-${sequence}.json`)
 			mkdirSync(resultDirectory, { recursive: true })
 			// Do not overwrite evidence from a prior invocation or partial run.
 			if (existsSync(recordFile)) throw new Error('Existing order evidence found; archive it before starting a new run')
-			const record = { batchId, environment: environment.id, pos: target.pos, store: target.store, instanceId: target.instanceId,
+			const record = { batchId, environment: environment.id, pos: target.pos, store: target.store, instanceId: target.instanceId, facilityId: target.facilityId,
 				userType, customerName, medicalProfileVerified: false,
 				sequence, orderId: null as string | null, status: 'started', phase: 'registration',
 				externalId: null as string | null, posOrderUrl: null as string | null }
@@ -80,12 +80,21 @@ for (const target of selectedTargets) {
 				save()
 				await page.goto(storefrontUrl)
 				await expect(page.locator('body')).toHaveClass(/\blogged-in\b/)
+				if (!record.facilityId) {
+					const pickupControls = page.locator(`button.fasd_to_cart[data-instance="${target.instanceId}"][data-facility][data-method="pickup"]`)
+					await expect(pickupControls.first(), 'The selected store must advertise its pickup facility before building a cart').toBeAttached()
+					const controls = await pickupControls.evaluateAll(elements => elements.map(element => ({
+						instanceId: element.getAttribute('data-instance'), facilityId: element.getAttribute('data-facility'), method: element.getAttribute('data-method'),
+					})))
+					record.facilityId = pickupFacilityId(target, controls)
+					save()
+				}
 				const cart = new LiveNonProdCartFlow(page, {
 					startWithEmptyCart: true,
 					medicalCardPath: 'Medical-Card.png',
 					medicalCardState: target.medicalState,
 					medicalProfileVerified: record.medicalProfileVerified,
-					target: { storefrontUrl, instanceId: target.instanceId, facilityId: target.facilityId, method: 'pickup' },
+					target: { storefrontUrl, instanceId: target.instanceId, facilityId: record.facilityId, method: 'pickup' },
 				})
 				await cart.addProductsUntilCheckout(userType)
 				record.phase = 'checkout'

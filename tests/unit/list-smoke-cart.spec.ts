@@ -271,12 +271,12 @@ test('production smoke checks out if products are available alongside a waitlist
 	await expect(page.locator('.checkout-button')).toBeVisible()
 })
 
-test('production smoke fails when inventory is unavailable and the waitlist is missing', async ({ page, browserName }, info) => {
+test('stockless storefront reports an inventory error for the List wrapper to skip', async ({ page, browserName }, info) => {
 	await mockStorefront(page, [{ ...regular, hideAdd: true }], 150)
 	const shop = new ShopPage(page, browserName, info)
 	const cart = new CartPage(page, null!, browserName, info, 'recreational')
 
-	await expect(buildListOrderCart(shop, cart, 'Pickup', { allowWaitlist: true }))
+	await expect(shop.addProductsUntilCheckoutReady(cart, 4, 'Pickup', 'recreational', { allowWaitlist: true }))
 		.rejects.toBeInstanceOf(ProductInventoryUnavailableError)
 })
 
@@ -300,6 +300,6 @@ test('checkout-only tests do not join a waitlist', async ({ page, browserName },
 	const shop = new ShopPage(page, browserName, info)
 	const cart = new CartPage(page, null!, browserName, info, 'recreational')
 
-	await expect(buildListOrderCart(shop, cart, 'Pickup')).rejects.toBeInstanceOf(ProductInventoryUnavailableError)
+	await expect(shop.addProductsUntilCheckoutReady(cart, 4, 'Pickup', 'recreational')).rejects.toBeInstanceOf(ProductInventoryUnavailableError)
 	expect(waitlistSubmissions).toEqual([])
 })

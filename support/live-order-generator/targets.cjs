@@ -4,7 +4,7 @@ const DEV_URL = 'https://live-dev.710labs.com'
 const ORDERS_PER_POS = 2
 const targets = [
 	{ pos: 'dutchie', store: '710 Labs - MI Sandbox', slug: 'test-facility', instanceId: '10', facilityId: '13', medicalState: 'MI' },
-	{ pos: 'blaze', store: 'Spaceflyt - Culver City', slug: 'spaceflyt-culver-city', instanceId: '4', facilityId: '3', medicalState: 'CA' },
+	{ pos: 'blaze', store: 'March and Ash - Mission Valley', slug: 'march-and-ash-mission-valley', instanceId: '3', facilityId: null, medicalState: 'CA' },
 	{ pos: 'treez', store: 'Sticky Thumb - South SF', slug: 'sticky-thumb-south-sf', instanceId: '15', facilityId: '10', medicalState: 'CA' },
 	{ pos: 'meadow', store: 'The Artist Tree - Beverly Hills', slug: 'the-artist-tree-beverly-hills', instanceId: '19', facilityId: '6', medicalState: 'CA' },
 ]
@@ -39,6 +39,19 @@ function selectTargets(selection = 'all', environment = getEnvironment()) {
 	return selected
 }
 
+// Stage's March and Ash connection was supplied by the user; its pickup facility
+// is resolved from that storefront, never copied from the independent Dev DB.
+function pickupFacilityId(target, controls) {
+	const facilities = [...new Set(controls.filter(control => control.instanceId === target.instanceId && control.method === 'pickup')
+		.map(control => control.facilityId).filter(id => typeof id === 'string' && /^[1-9]\d*$/.test(id)))]
+	if (target.facilityId) {
+		if (!facilities.includes(target.facilityId)) throw new Error('Configured pickup facility is not advertised by the target storefront')
+		return target.facilityId
+	}
+	if (facilities.length !== 1) throw new Error('Target storefront must advertise one unambiguous pickup facility')
+	return facilities[0]
+}
+
 function assertStageUrl(raw) {
 	return assertEnvironmentUrl(raw, getEnvironment('live-stage'))
 }
@@ -64,4 +77,4 @@ function transmissionProblem(body, target) {
 }
 
 module.exports = { STAGE_URL, DEV_URL, ORDERS_PER_POS, targets, getEnvironment, resultDirectory,
-	environmentTargets, selectTargets, assertStageUrl, assertEnvironmentUrl, transmissionProblem }
+	environmentTargets, selectTargets, pickupFacilityId, assertStageUrl, assertEnvironmentUrl, transmissionProblem }

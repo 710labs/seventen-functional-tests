@@ -50,6 +50,30 @@ test('aggregate treats a missing result as a failure', () => {
 	assert.match(summary.results.at(-1).failureSummary[0], /did not produce/)
 })
 
+test('inventory-skipped production checks are not failures and Slack explains the missing stock', () => {
+	const directory = createDirectory()
+	try {
+		manifest.checks.forEach(check => writeCheck(directory, check))
+		const check = manifest.checks.find(check => check.id === 'list-prod-ca')
+		const file = path.join(directory, `${check.id}.json`)
+		const stock = { ...JSON.parse(fs.readFileSync(file)), status: 'skipped',
+			counts: { passed: 0, failed: 0, skipped: 2, inventorySkipped: 2 },
+			skipSummary: 'PRIVATE_SKIP_CANARY', failureSummary: [] }
+		fs.writeFileSync(file, JSON.stringify(stock))
+		const summary = aggregate(directory)
+		assert.equal(summary.status, 'passed')
+		assert.equal(summary.totals.skipped, 1)
+		assert.match(toMarkdown(summary), /0 failed\/missing · 1 skipped/)
+		const slack = JSON.stringify(toSlack(summary))
+		assert.match(slack, /There were no products in stock on the page/)
+		assert.match(slack, /List \/ Prod \/ CA: 2 skipped/)
+		assert.doesNotMatch(slack, /PRIVATE_SKIP_CANARY/)
+		stock.status = 'failed'; stock.counts.failed = 1
+		fs.writeFileSync(file, JSON.stringify(stock))
+		assert.equal(aggregate(directory).status, 'failed')
+	} finally { fs.rmSync(directory, { recursive: true, force: true }) }
+})
+
 test('daily health includes all eight batch rows in one digest and fails an unsuccessful or missing generator', t => {
 	const { createBatch } = require('../../support/live-order-generator/batch.cjs')
 	const { targets } = require('../../support/live-order-generator/targets.cjs')

@@ -1118,7 +1118,13 @@ export class ShopPage {
 				if (allowEmpty && await this.isEmptyAuthenticatedStorefront()) return false
 				throw error
 			}
-			await expect(this.page.locator('li.product').first()).toBeVisible()
+			try {
+				await expect(this.page.locator('li.product').first()).toBeVisible()
+			} catch (error) {
+				if (allowEmpty && await this.page.locator('button.wcse-nav:visible').count() &&
+					await this.page.locator('li.product:visible, .svntn-wdr-offers:visible').count() === 0) return false
+				throw error
+			}
 			return true
 		})
 	}
@@ -1844,8 +1850,9 @@ export class ShopPage {
 			const quantityExhausted = new Set<number>()
 			const rejections: string[] = []
 			const openShop = async () => {
-				await this.page.goto('/')
-				await this.ensureFulfillmentSelected(fulfillment)
+				if (!await this.openStorefrontForFulfillment(fulfillment, { allowEmpty: true })) {
+					throw new ProductInventoryUnavailableError('The authenticated storefront has no product menu')
+				}
 			}
 			const addNextProduct = async ({ preferHigherPrice = false, medicalOnly }: {
 				preferHigherPrice?: boolean
@@ -1864,6 +1871,8 @@ export class ShopPage {
 						if (candidate.productId) addedProductIds.add(candidate.productId)
 						return true
 					}
+					if (result.errorText && !result.reservedStockRejected && !stockRejectionMessage.test(result.errorText) &&
+						!/no longer (visible|addable)|not available/i.test(result.errorText)) throw new Error(result.errorText)
 					rejections.push(`${candidate.name}: ${result.errorText || 'not added'}`)
 					if (!result.reservedStockRejected) await openShop()
 				}

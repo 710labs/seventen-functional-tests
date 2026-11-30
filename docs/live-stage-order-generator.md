@@ -22,7 +22,7 @@ so they cannot overlap against potentially shared upstream POS sandboxes.
 | POS | Store | POS instance | Facility |
 | --- | --- | --- | --- |
 | Dutchie | 710 Labs - MI Sandbox (`test-facility`) | 10 | 13 |
-| Blaze | Spaceflyt - Culver City | 4 | 3 |
+| Blaze | March and Ash - Mission Valley (`march-and-ash-mission-valley`) | 3 | Resolved from this storefront's pickup controls |
 | Treez | Sticky Thumb - South SF | 15 | 10 |
 | Meadow | The Artist Tree - Beverly Hills | 19 | 6 |
 
@@ -43,7 +43,28 @@ Both environment mappings are stored in
 `support/live-order-generator/targets.cjs`; no additional GitHub target-mapping
 variable is required. Medical state follows the store location, so Dev Dutchie
 uses CA and Dev Blaze uses CO for the store's configured Denver address. The
-Stage mapping is never reused for Dev.
+Stage mapping is never reused for Dev. Stage Blaze uses the March and Ash
+Mission Valley storefront and Blaze instance 3 supplied by the user on November 30,
+2026 (2835 Camino del Rio S, San Diego, CA 92108; instance label “Blaze - 710 Sandbox
+[Not Actually March and Ash]”). Stage uses CA medical details. Dev retains its
+separate `march-and-ash-mill-valley` slug, facility 2, and CO medical details.
+Stage's pickup facility is read from controls matching instance 3 and pickup on
+the exact selected storefront. Missing or ambiguous facility metadata stops the
+case before any cart or order submission; Dev's facility ID is never assumed.
+
+### Read-only Stage Blaze preview
+
+```bash
+npm run live:stage:preview:blaze
+```
+
+This command performs a single public GET to Stage's configured March and Ash
+storefront, checks its heading and pickup/instance metadata, and prints the resolved
+facility and sample environment-tagged names. It loads no credentials, registers
+no customers, adds no cart items and submits no orders. A gated shop, HTTP error,
+redirect or ambiguous/missing pickup controls fails the preview explicitly.
+The preview parser and facility selection have synthetic coverage; the live
+preview still needs execution in an environment with network approval available.
 
 ## Order creation and verification
 
@@ -51,17 +72,19 @@ Each order registers a new synthetic customer, adds available inventory from
 the target store until its checkout minimum is met, completes
 pickup checkout with cash and the existing test document, then submits once.
 First and last names are identical and use a compact format:
-`710_{POS code}_{Rec|Med}_{batch ID}`, for example `710_DUT_Med_A7K2Q9`.
+`710_{DEV|STG}_{POS code}_{R|M}_{batch ID}`, for example `710_STG_BLZ_M_A7K2Q9`.
 POS codes are `DUT` (Dutchie), `BLZ` (Blaze), `TRZ` (Treez), and `MDW` (Meadow);
-`Rec` means recreational and `Med` means medical. Names are 18 characters.
+`DEV` means Dev, `STG` means Stage, `R` means recreational and `M` means medical.
+Names are 20 characters. New names identify their environment in both the first
+and last name fields, including the checkout identity and the POS report.
 The suffix is one cryptographically random six-character **batch ID shared by
 every order in that run**, across all POSs and both customer types. For example:
 
 ```text
-710_DUT_Rec_A7K2Q9
-710_DUT_Med_A7K2Q9
-710_TRZ_Rec_A7K2Q9
-710_TRZ_Med_A7K2Q9
+710_DEV_BLZ_R_A7K2Q9
+710_DEV_BLZ_M_A7K2Q9
+710_STG_BLZ_R_A7K2Q9
+710_STG_BLZ_M_A7K2Q9
 ```
 
 The launcher creates `output/live-order-generator/<environment>/batch.json` before starting
@@ -69,7 +92,8 @@ Playwright and passes the ID to all workers, including replacement workers.
 Every new invocation (including a GitHub rerun) starts a fresh batch. First and
 last names still match. Batch IDs and names are preserved in the order evidence
 and full report, along with the environment. Reports also recognize names from
-earlier, pre-batch Stage runs when reading their original directory explicitly.
+earlier, pre-batch Stage names and compact names without environment tags. An
+explicit Dev tag cannot satisfy Stage order evidence, or the reverse.
 Each account still receives a unique email address on every run.
 
 The medical case saves the `Medical-Card.png` test fixture to the customer's

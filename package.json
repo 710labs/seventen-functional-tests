@@ -66,6 +66,7 @@
 		"live:generate-orders": "node scripts/live-order-generator/run.cjs",
 		"live:stage:generate-orders": "cross-env LIVE_ORDER_ENV=live-stage node scripts/live-order-generator/run.cjs",
 		"live:dev:generate-orders": "cross-env LIVE_ORDER_ENV=live-dev node scripts/live-order-generator/run.cjs",
+		"live:stage:preview:blaze": "cross-env LIVE_ORDER_ENV=live-stage LIVE_ORDER_POS=blaze node scripts/live-order-generator/preview.cjs",
 		"test:live-order-generator": "node --test scripts/live-order-generator/*.test.cjs"
 	},
 	"repository": {
