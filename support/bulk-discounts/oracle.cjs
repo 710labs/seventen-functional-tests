@@ -68,6 +68,7 @@ function validateRules(rules) {
 
 function lineTaxes(cart, discountLines, perCategoryQty, rules) {
 	const taxes = Object.fromEntries(rules.taxes.map(tax => [tax.key, 0]))
+	const subtotalTaxes = Object.fromEntries(rules.taxes.map(tax => [tax.key, 0n]))
 	// Keep compound bases unrounded. Each tax multiplication can add six
 	// decimal places; BigInt preserves them without floating-point drift.
 	const precision = 1000000n ** BigInt(rules.taxes.length)
@@ -82,8 +83,12 @@ function lineTaxes(cart, discountLines, perCategoryQty, rules) {
 			// WC_Tax computes with cents at 4DP, then WC_Cart_Totals rounds
 			// each line's tax to whole cents before summing the tax rows.
 			const internal = (raw * 10000n + precision / 2n) / precision
-			taxes[tax.key] += integer(Number((internal + 5000n) / 10000n), 'line tax')
+			if (rules.taxRounding === 'subtotal') subtotalTaxes[tax.key] += internal
+			else taxes[tax.key] += integer(Number((internal + 5000n) / 10000n), 'line tax')
 		}
+	}
+	if (rules.taxRounding === 'subtotal') {
+		for (const tax of rules.taxes) taxes[tax.key] = integer(Number((subtotalTaxes[tax.key] + 5000n) / 10000n), 'subtotal tax')
 	}
 	return taxes
 }
@@ -139,7 +144,7 @@ function expectedCart(cart, user = 'plain', rules = defaultRules) {
 	const discountedSubtotal = subtotal - bulkTotal - accountTotal
 	const bases = { discountedSubtotal }
 	let taxes = {}
-	if (rules.taxRounding === 'line') {
+	if (rules.taxRounding === 'line' || rules.taxRounding === 'subtotal') {
 		// Current live cases are plain accounts. Do not invent percentage-coupon
 		// allocations for future VIP browser coverage; workbook mode still supports it.
 		if (accountTotal) throw new Error('Per-line account discount allocation is not configured')

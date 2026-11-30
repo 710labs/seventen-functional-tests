@@ -510,6 +510,11 @@ ARTILLERY_LIVE_PASSWORD=<password> RECAPTCHA_BYPASS=<secret> npm run load:live:i
 
 ### Bulk discount tests
 
+List production smoke/build-validation runs now include conditional desktop bulk
+checks for offers advertised by the selected shop. Exclusive or bundle-only drops
+without bulk offers are explicitly skipped. Production reads its own tax settings
+and records each created order for the workflows' multi-order cancellation.
+
 Bulk-discount specs run alongside the existing CA E2E tests with `npm run ci:test:dev:ca`.
 They reuse the shared page objects, QA account creation, dev config, and existing reports.
 Run `npm run test:bulk:unit` for the offline oracle checks. See

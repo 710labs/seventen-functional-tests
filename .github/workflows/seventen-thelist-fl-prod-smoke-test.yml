@@ -2,7 +2,7 @@ name: List - FL - Prod - Smoke Test
 on: workflow_dispatch
 jobs:
   smoke-test-prod-fl:
-    timeout-minutes: 60
+    timeout-minutes: 180
     permissions:
       contents: read
     runs-on: ubuntu-24.04
@@ -28,6 +28,7 @@ jobs:
 
     outputs:
       order-id: ${{ steps.extract.outputs.orderID }}
+      order_ids_json: ${{ steps.extract.outputs.order_ids_json }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -48,35 +49,34 @@ jobs:
           secret-key: ${{ secrets.S3_SECRET }}
       - name: Install Playwright
         run: npx playwright install --with-deps
-      - name: Run Playwright tests
+      - name: Clear previous production order IDs
+        run: rm -f order_id.txt order_ids.txt
+      - name: Run smoke and advertised bulk discount tests
         run: npm run smoke:test:prod:fl
-      - name: Read order_id.txt
+      - name: Read recorded order IDs
         if: always()
         id: extract
-        run: |
-          if [[ -f order_id.txt ]]; then
-            ORDER_ID=$(<order_id.txt)
-            echo "✅ Found Order ID: $ORDER_ID"
-            echo "orderID=$ORDER_ID" >> $GITHUB_OUTPUT
-          else
-            echo "⚠️  order_id.txt not found; setting empty orderID"
-            echo "orderID=" >> $GITHUB_OUTPUT
-          fi
+        run: node scripts/health/collect-order-ids.js
   cleanup:
-    name: Cleanup Cancel Test Order
+    name: Cleanup Cancel Test Orders
     needs: smoke-test-prod-fl
     runs-on: ubuntu-latest
-    if: always()
+    if: ${{ always() && needs.smoke-test-prod-fl.outputs.order_ids_json != '' && needs.smoke-test-prod-fl.outputs.order_ids_json != '[]' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        order_id: ${{ fromJson(needs.smoke-test-prod-fl.outputs.order_ids_json) }}
     env:
       WC_CONSUMER_KEY: ${{ secrets.WOO_FL_PROD_KEY }}
       WC_CONSUMER_SECRET: ${{ secrets.WOO_FL_PROD_SECRET }}
       BASE_URL: ${{ secrets.BASE_URL_PROD_FL }}
     steps:
       - name: Cancel test order via WooCommerce API
-        if: ${{ needs.smoke-test-prod-fl.outputs.order-id != '' }}
+        env:
+          ORDER_ID: ${{ matrix.order_id }}
         run: |
-          echo "🛠 Cancelling order ${{ needs.smoke-test-prod-fl.outputs.order-id }}…"
-          curl -X PUT "${BASE_URL}/wp-json/wc/v3/orders/${{ needs.smoke-test-prod-fl.outputs.order-id }}" \
+          echo "Cancelling order $ORDER_ID..."
+          curl --fail --silent --show-error --output /dev/null -X PUT "${BASE_URL}/wp-json/wc/v3/orders/$ORDER_ID" \
             -u "${WC_CONSUMER_KEY}:${WC_CONSUMER_SECRET}" \
             -H "Content-Type: application/json" \
             -d '{"status":"cancelled"}'

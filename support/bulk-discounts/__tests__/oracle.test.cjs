@@ -166,3 +166,24 @@ test('oracle does not mutate callers or the rule fixture', () => {
 	assert.deepEqual(cart, originalCart)
 	assert.deepEqual(rules, originalRules)
 })
+
+test('production subtotal rounding aggregates unrounded line taxes before rounding each tax row', () => {
+	const configured = { ...structuredClone(rules), taxes: [
+		{ key: 'tax1', rateBasisPoints: 1000, base: ['discountedSubtotal'] },
+		{ key: 'tax2', rateBasisPoints: 1000, base: ['discountedSubtotal', 'tax1'] },
+	] }
+	const cart = [item(999, 1, '0.05'), item(999, 1, '0.05', 2)]
+	const subtotal = expectedCart(cart, 'plain', { ...configured, taxRounding: 'subtotal' })
+	const line = expectedCart(cart, 'plain', { ...configured, taxRounding: 'line' })
+	assert.equal(subtotal.total, 12) // 10 cents + round(1 cent) + round(1.1 cents).
+	assert.equal(line.total, 14) // Each half-cent line tax rounds up separately.
+})
+
+test('production subtotal rounding keeps compound bases unrounded', () => {
+	const configured = { ...structuredClone(rules), taxRounding: 'subtotal', taxes: [
+		{ key: 'tax1', rateBasisPoints: 5000, base: ['discountedSubtotal'] },
+		{ key: 'tax2', rateBasisPoints: 8000, base: ['discountedSubtotal', 'tax1'] },
+	] }
+	const result = expectedCart([item(999, 1, '0.01')], 'plain', configured)
+	assert.equal(result.total, 3) // 1 cent + round(0.5 cent) + round(1.5 cents * 80%).
+})

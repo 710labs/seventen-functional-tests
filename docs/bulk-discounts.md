@@ -1,5 +1,106 @@
 # Bulk discounts in the existing E2E suite
 
+## Production: follow the selected shop's advertised offers
+
+Production bulk coverage is now included in the existing CA, CO, FL, MI and NJ
+`smoke:test:prod:STATE` commands. The manual smoke/build-validation workflows and
+the four existing List production daily health lanes use those commands. Florida
+continues to run through its existing manual workflows. All production commands
+use one worker; bulk scenarios initially run only in Desktop Chrome. Existing
+smoke/browser selection and conditional Waitlist behavior remain in place.
+
+Production does **not** inherit Dev or Stage discount amounts. After registering
+the scenario account and selecting its fulfillment store, it reads the visible
+shop's `List member pricing` chips (`Buy N+`, `$X off each`) beside the product or
+its category list. It freezes those advertised quantities and dollar discounts,
+then independently calculates the expected cart and checkout amounts from the
+products' undiscounted prices. Each report records the selected store and the
+advertised tiers. Production coupon IDs are not assumed to match Dev or Stage;
+the expected category/tier labels and exact monetary amounts are still checked.
+
+The existing five supported categories are resolved by slug on the target host.
+Only categories with advertised offers on addable products enter the production
+journeys. Single-tier and multi-tier offers are supported; the boundary checks
+adapt to every advertised threshold, including dropping to a lower tier and
+returning to the highest tier. Cross-SKU coverage selects an advertised category
+with two eligible products. Combined-category coverage uses all advertised rules
+and retains two distinct Eighth SKUs when Eighths are offered. Logout/login and
+first-order checks use an advertised category without requiring Doinks or any
+other unadvertised category.
+
+A shop with no advertised bulk offers, including an exclusive single-bundle drop,
+gets explicit skipped cases with a `bulk-not-applicable` reason. Missing categories,
+insufficient stock or distinct SKUs, and unavailable companion inventory needed
+for the minimum are also reported as not applicable. A successfully loaded,
+authenticated shop with no menu, offers, or fulfillment controls is likewise
+not applicable; an HTTP error or an account/password gate is not an empty shop.
+Malformed offer chips,
+conflicting offers within a cumulative category, advertised products without a
+supported category mapping, pricing differences, and server
+errors fail. Unsupported offer formats fail instead of being treated as no offer.
+This verifies that checkout honors advertised offers; it cannot detect a promotion
+that should have been advertised but is absent from the shop.
+
+Production reads its own tax configuration and line/subtotal rounding setting
+through the existing isolated admin context, without saving settings. Rates and
+compound dependencies are matched to the selected cart jurisdiction. Dev/Stage
+tax fixtures never provide fallback production rates. Explicit bulk tax checks
+still run when the legacy `BYPASS_TAX_CALC` switch is true.
+
+Applicable scenarios place one order each (up to nine per state on desktop), with
+retries disabled. Checkout response redirects and main-frame order confirmation
+URLs record canonical Woo order IDs in `order_ids.txt` before total verification.
+Only numeric IDs are stored, without order keys or response bodies. All eight
+manual production workflows collect both smoke and bulk IDs and cancel every
+recorded order, including when tests fail. Florida now uses multi-order cleanup.
+Daily health keeps its existing cleanup path, which reads both order files.
+Workflow timeouts allow the added serial scenarios. Local focused runs write IDs
+for cleanup but do not themselves execute workflow cancellation.
+
+For a focused production run with the existing state-specific `BASE_URL`, admin
+and QA credentials:
+
+```bash
+npm run bulk:test:prod:ca
+npm run bulk:test:prod:co
+npm run bulk:test:prod:fl
+npm run bulk:test:prod:mi
+npm run bulk:test:prod:nj
+```
+
+The API diagnostic probe remains Dev-only. Browser navigation is restricted to
+the exact configured origin; a production state/host mismatch fails before any
+registration or cart action. No live production order run is implied by local
+unit/browser-fixture verification.
+
+### Fresh-customer production inspection — November 30, 2026
+
+One new synthetic test customer was registered through the actual customer flow
+on each production site. No admin credentials were used, no products were added
+to carts, and no orders or waitlist signups were submitted. The selected shops
+showed the following visible product counts and offers:
+
+| State | Selected shop | Visible products | Advertised bulk offers |
+| --- | --- | ---: | --- |
+| CA | Goat Global - Westwood, Pickup | 1 | None |
+| CO | The Trust - Boulder, Pickup | 2 | None |
+| MI | Bowdega - Utica, Pickup | 2 | None |
+| NJ | Fresh Cannabis - Elizabeth, Pickup | 8 | None |
+| FL | Authenticated storefront had no menu or fulfillment controls | 0 | None visible |
+
+These observations cover the selected shops and current drop, not every location
+or future promotion. They validate the no-offer path; they do not establish live
+cart/checkout discount correctness when a promotion becomes available.
+
+The inspection exposed two registration differences that the shared helper now
+handles: manual street/city/ZIP fields without autocomplete, and Flowery's
+production form with `first_name`, `last_name`, `birthday`, `phone`, and
+`patient_number`. Flowery requires a P-prefixed eight-character test patient number
+despite its shorter placeholder and can prompt for the List password after
+registration. The normal modern registration/eligibility flow remains available.
+
+## Dev and Stage coverage
+
 Stage now includes the same nine scenarios for CA, FL, MI, CO, and NJ: 18 browser
 cases per state (desktop + mobile), 90 across all five state runs. This expansion
 passed 112 Node unit checks and 31 headless browser regression cases. State-filter
@@ -44,13 +145,14 @@ a unique run identifier. Reports retain the full case/run reference; it is also
 filled into order notes when the checkout offers that field.
 No separate plain-user credentials are required.
 
-The dev and staging configs enable bulk tests through metadata. Other configs skip them before
-login/account/cart actions. Enabled tests require the exact HTTPS dev or Stage origin.
+The dev and staging configs enable their bulk tests through metadata. Unrelated configs skip them before
+login/account/cart actions. Nonproduction tests require the exact HTTPS dev or Stage origin.
 Top-level browser navigation is restricted to the configured origin (including blocking
 redirects between dev and Stage); catalogue API
 requests refuse redirects. Each generated state group has its own `@CA`, `@FL`,
 `@MI`, `@CO`, or `@NJ` tag plus `@bulk`, so existing state filters select exactly
-18 bulk cases. Dev keeps its existing CA-only bulk coverage; production remains excluded.
+18 bulk cases. Dev keeps its existing CA-only bulk coverage; production uses the dynamic
+shop-offer coverage described above.
 
 The existing “List - Stage - All States” workflow runs CA, MI, CO, and NJ in sequence.
 FL runs through the existing “List - FL - Stage - Functional Tests” workflow. Both

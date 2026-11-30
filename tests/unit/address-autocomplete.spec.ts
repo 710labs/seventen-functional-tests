@@ -46,6 +46,34 @@ const modernBillingFields = `
 	<input name="billing_postcode" id="billing_postcode" hidden>
 	<gmp-place-autocomplete id="billing_address_1_place"></gmp-place-autocomplete>`
 
+for (const stateControl of ['absent', 'select', 'hidden'] as const) {
+	test(`manual production registration fills the visible address fields with ${stateControl} state control`, async ({ page }) => {
+		await page.setContent(`<form action="https://manual-address.test/submitted/">
+			<input name="billing_address_1"><input name="billing_city"><input name="billing_postcode">
+			${stateControl === 'select' ? '<select name="billing_state"><option>NJ</option><option>CA</option></select>' : ''}
+			${stateControl === 'hidden' ? '<input name="billing_state" type="hidden" value="CA">' : ''}
+			<button>Next</button></form>`)
+		await page.route('https://manual-address.test/**', route => route.fulfill({ contentType: 'text/html', body: 'Submitted' }))
+		await new CreateAccountPage(page)['selectResolvedBillingAddress']('440 N Rodeo Dr, Beverly Hills, CA 90210', 'CA', '90210')
+		await page.getByRole('button', { name: 'Next' }).click()
+		const submitted = new URL(page.url()).searchParams
+		expect(submitted.get('billing_address_1')).toBe('440 N Rodeo Dr')
+		expect(submitted.get('billing_city')).toBe('Beverly Hills')
+		expect(submitted.get('billing_postcode')).toBe('90210')
+		if (stateControl !== 'absent') expect(submitted.get('billing_state')).toBe('CA')
+	})
+}
+
+test('manual registration rejects a state or ZIP mismatch before submitting', async ({ page }) => {
+	await page.setContent('<input name="billing_address_1"><input name="billing_city"><input name="billing_postcode">')
+	const account = new CreateAccountPage(page)
+	await expect(account['selectResolvedBillingAddress']('440 N Rodeo Dr, Beverly Hills, CA 90210', 'NJ', '90210'))
+		.rejects.toThrow('does not match')
+	await expect(account['selectResolvedBillingAddress']('440 N Rodeo Dr, Beverly Hills, CA 90210', 'CA', '90211'))
+		.rejects.toThrow('does not match')
+	await expect(page.locator('input[name="billing_address_1"]')).toHaveValue('')
+})
+
 test.describe('List billing address with a hidden WooCommerce input', () => {
 	test.use({ baseURL: 'https://list-address.test' })
 	test.beforeEach(async ({ page }) => {

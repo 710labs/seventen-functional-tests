@@ -27,7 +27,7 @@ export function runListProductionSmoke(profile: ProductionSmokeProfile) {
 	const itemCount = state === 'FL' ? 6 : getSmokeCartItemCount()
 	const usages: TestUsageType[] = state === 'FL' ? ['medical'] : ['recreational', 'medical']
 
-	test.describe(`Basic Acceptance Tests ${state}`, () => {
+	test.describe(`Basic Acceptance Tests ${state}`, { tag: [`@${state}`] }, () => {
 		for (const usage of usages) {
 			const tags = [`@${usage}`, '@smoke']
 			if (state === 'CA' && usage === 'recreational') tags.push('@rec')

@@ -5,13 +5,29 @@ import { CheckoutPage } from '../../models/checkout-page'
 import { MyAccountPage } from '../../models/my-account-page'
 import { ShopPage, ProductInventoryUnavailableError } from '../../models/shop-page'
 import { OrderReceivedPage } from '../../models/order-recieved-page'
+import { TaxSettingsPage } from '../../models/admin/tax-settings-page'
 import { moneyInCents } from '../../models/components/order-pricing'
 import { shopOffersMarkup, suppliedSummaryMarkup, productTagsMarkup } from './fixtures/bulk-discount-markup'
 
 const { expectedCart } = require('../../support/bulk-discounts/oracle.cjs')
+const { rulesFromAdvertisedOffers } = require('../../support/bulk-discounts/advertised-rules.cjs')
+const { trackBulkOrders } = require('../../support/bulk-discounts/order-recording.cjs')
 const expected = expectedCart([{ productId: 101, categoryIds: [331], qty: 3, unitPrice: '39.00', isFreeBogoUnit: false }])
 const dollars = (cents: number) => `$${(cents / 100).toFixed(2)}`
 const amount = (cents: number) => `<span class="amount">${dollars(cents)}</span>`
+
+test('empty production shops must be authenticated and have no product, offer, or fulfillment controls', async ({ page }, info) => {
+	const shop = new ShopPage(page, 'chromium', info)
+	const account = '<a href="/my-account/">My account</a>'
+	await page.setContent(account)
+	expect(await shop.isEmptyAuthenticatedStorefront()).toBe(true)
+	for (const content of ['', '<li class="product">Sold out</li>', shopOffersMarkup,
+		'<button class="wcse-nav">Pickup</button>', '<div id="fulfillmentElement">Delivery</div>',
+		'<input name="post_password">', '<input name="password">', '<input name="email">']) {
+		await page.setContent(content ? account + content : '<main>Service unavailable</main>')
+		expect(await shop.isEmptyAuthenticatedStorefront()).toBe(false)
+	}
+})
 
 test('logout follows the account link when the reservation bar covers Sign Out', async ({ browser }) => {
 	const origin = 'https://account.test'
@@ -415,14 +431,60 @@ for (const wrapped of [false, true]) test(`category pricing offers belong to the
 		return { ok: () => true, headers: () => ({}), json: async () => [{ id: category, categories: [{ id: category }],
 			prices: { currency_code: 'USD', currency_minor_unit: 2, price: '3900' } }] } as any
 	}
-	const products = await shop.getCategoryProducts([101, 202, 303], 'recreational', { readBulkOffers: true })
+	const products = await shop.getCategoryProducts([101, 202, 303], 'recreational', { readBulkOffers: true, readBulkTiers: true })
 	page.request.get = originalGet
 	expect(products.map(product => [product.productId, product.hasBulkOffer])).toEqual([[101, true], [202, true], [303, false]])
+	expect(products.map(product => product.bulkOfferTiers?.map(tier => [tier.min, tier.amountPerUnit]))).toEqual([
+		[[3, '3.00'], [5, '5.00']], [[3, '5.00'], [5, '7.00']], undefined,
+	])
 	const vapeTiers = [{ min: 3, amountPerUnit: '5.00' }, { min: 5, amountPerUnit: '7.00' }]
 	await shop.verifyProductPricingOffers(products[0], [{ min: 3, amountPerUnit: '3.00' }, { min: 5, amountPerUnit: '5.00' }])
 	await shop.verifyProductPricingOffers(products[1], vapeTiers)
 	await expect(shop.verifyProductPricingOffers(products[0], vapeTiers)).rejects.toThrow('discount per unit at 3+')
 	await expect(shop.verifyProductPricingOffers(products[2], vapeTiers)).rejects.toThrow('toHaveCount')
+})
+
+test('a production exclusive bundle with no advertised bulk offers has no active discount rules', async ({ page }, info) => {
+	await page.route('https://bundle.test/', route => route.fulfill({ contentType: 'text/html', body:
+		'<ul><li class="product"><h2>Exclusive Drop Bundle</h2><div class="price"><span class="amount">$200.00</span></div><button class="add_to_cart_button" data-product_id="101">Add</button></li></ul>' }))
+	await page.goto('https://bundle.test/')
+	page.request.get = async () => ({ ok: () => true, headers: () => ({}), json: async () => [
+		{ id: 101, categories: [{ id: 331 }], prices: { currency_code: 'USD', currency_minor_unit: 2, price: '20000' } },
+	] }) as any
+	const products = await new ShopPage(page, 'chromium', info).getCategoryProducts([331], 'recreational', { readBulkTiers: true })
+	expect(products).toHaveLength(1)
+	expect(rulesFromAdvertisedOffers(products).bulkRules.every(rule => !rule.enabled)).toBe(true)
+	await page.locator('li.product').evaluate((card, markup) => card.insertAdjacentHTML('afterbegin', markup), shopOffersMarkup)
+	await expect(new ShopPage(page, 'chromium', info).getCategoryProducts([], 'recreational', { readBulkTiers: true }))
+		.rejects.toThrow('no supported category mapping')
+})
+
+test('a failed production confirmation total still leaves its order recorded for cancellation', async ({ page }) => {
+	const origin = 'https://production-order.test'
+	await page.route(`${origin}/**`, route => route.fulfill({ contentType: 'text/html', body:
+		'<div class="woocommerce-order-overview__order"><strong>999</strong></div><div class="woocommerce-order-overview__total"><strong>$1.00</strong></div>' }))
+	const ids: string[] = []
+	const tracker = trackBulkOrders(page, origin, id => ids.push(id))
+	try {
+		await page.goto(`${origin}/checkout/order-received/123/?key=not-retained`)
+		await expect(new OrderReceivedPage(page).verifyDiscountedTotal(expected)).rejects.toThrow()
+		expect(await tracker.flush()).toEqual(['123'])
+		expect(ids).toEqual(['123']) // The canonical URL ID, even if the displayed order number differs.
+	} finally { await tracker.stop() }
+})
+
+test.describe('production tax rounding', () => {
+	test.use({ baseURL: 'https://thelist.710labs.com' })
+	for (const subtotalRounding of [true, false]) test(`production reads ${subtotalRounding ? 'subtotal' : 'line'} tax rounding without saving settings`, async ({ page }) => {
+		const methods: string[] = []
+		await page.route('https://thelist.710labs.com/wp-admin/**', route => {
+			methods.push(route.request().method())
+			return route.fulfill({ contentType: 'text/html', body: `<input type="checkbox" id="woocommerce_tax_round_at_subtotal" ${subtotalRounding ? 'checked' : ''}>` })
+		})
+		await page.goto('https://thelist.710labs.com/wp-admin/')
+		expect(await new TaxSettingsPage(page).readRounding()).toBe(subtotalRounding ? 'subtotal' : 'line')
+		expect(methods).toEqual(['GET', 'GET'])
+	})
 })
 
 test('cart badges match each product category and the coupon keys supplied in the markup', async ({ page }, info) => {

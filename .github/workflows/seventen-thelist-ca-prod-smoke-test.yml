@@ -20,7 +20,7 @@ on:
           - '10'
 jobs:
   smoke-test-prod-ca:
-    timeout-minutes: 60
+    timeout-minutes: 180
     permissions:
       contents: read
     runs-on: ubuntu-24.04
@@ -63,59 +63,34 @@ jobs:
           secret-key: ${{ secrets.S3_SECRET }}
       - name: Install Playwright
         run: npx playwright install --with-deps
-      - name: Run Playwright tests
+      - name: Clear previous production order IDs
+        run: rm -f order_id.txt order_ids.txt
+      - name: Run smoke and advertised bulk discount tests
         run: npm run smoke:test:prod:ca
-      - name: Read order_ids.txt
+      - name: Read recorded order IDs
         if: always()
         id: extract
-        run: |
-          if [[ -f order_ids.txt ]]; then
-            tr -d '\r' < order_ids.txt | sed '/^[[:space:]]*$/d' | sort -u > /tmp/order_ids_flat.txt
-          elif [[ -f order_id.txt ]]; then
-            tr -d '\r' < order_id.txt | sed '/^[[:space:]]*$/d' | sort -u > /tmp/order_ids_flat.txt
-          else
-            : > /tmp/order_ids_flat.txt
-          fi
-
-          if [[ -s /tmp/order_ids_flat.txt ]]; then
-            ORDER_ID=$(head -n 1 /tmp/order_ids_flat.txt)
-            COUNT=$(wc -l < /tmp/order_ids_flat.txt | tr -d ' ')
-            echo "Found $COUNT Order ID(s):"
-            cat /tmp/order_ids_flat.txt
-            JSON=$(node -e "const fs=require('fs'); const ids=fs.readFileSync('/tmp/order_ids_flat.txt','utf8').split(/\r?\n/).filter(Boolean); process.stdout.write(JSON.stringify(ids));")
-            echo "orderID=$ORDER_ID" >> "$GITHUB_OUTPUT"
-            echo "order_ids_json=$JSON" >> "$GITHUB_OUTPUT"
-          else
-            echo "order_ids.txt not found; setting empty order outputs"
-            echo "orderID=" >> "$GITHUB_OUTPUT"
-            echo "order_ids_json=[]" >> "$GITHUB_OUTPUT"
-          fi
+        run: node scripts/health/collect-order-ids.js
   cleanup:
-    name: Cleanup Cancel Test Order
-    needs: smoke-test-prod-ca
+    name: Cleanup Cancel Test Orders
+    needs: workflow_dispatch
     runs-on: ubuntu-latest
-    if: ${{ always() && needs.smoke-test-prod-ca.outputs.order_ids_json != '' && needs.smoke-test-prod-ca.outputs.order_ids_json != '[]' }}
+    if: ${{ always() && needs.workflow_dispatch.outputs.order_ids_json != '' && needs.workflow_dispatch.outputs.order_ids_json != '[]' }}
     strategy:
       fail-fast: false
       matrix:
-        order_id: ${{ fromJson(needs.smoke-test-prod-ca.outputs.order_ids_json) }}
+        order_id: ${{ fromJson(needs.workflow_dispatch.outputs.order_ids_json) }}
     env:
       WC_CONSUMER_KEY: ${{ secrets.WOO_CA_PROD_KEY }}
       WC_CONSUMER_SECRET: ${{ secrets.WOO_CA_PROD_SECRET }}
       BASE_URL: ${{ secrets.BASE_URL_PROD_CA }}
     steps:
       - name: Cancel test order via WooCommerce API
+        env:
+          ORDER_ID: ${{ matrix.order_id }}
         run: |
-          echo "Cancelling order ${{ matrix.order_id }}..."
-          HTTP_STATUS=$(curl -s -o /tmp/wc_response.json -w "%{http_code}" \
-            -X PUT "${BASE_URL}/wp-json/wc/v3/orders/${{ matrix.order_id }}" \
+          echo "Cancelling order $ORDER_ID..."
+          curl --fail --silent --show-error --output /dev/null -X PUT "${BASE_URL}/wp-json/wc/v3/orders/$ORDER_ID" \
             -u "${WC_CONSUMER_KEY}:${WC_CONSUMER_SECRET}" \
             -H "Content-Type: application/json" \
-            -d '{"status":"cancelled"}')
-          echo "HTTP status: $HTTP_STATUS"
-          cat /tmp/wc_response.json
-          if [[ "$HTTP_STATUS" -lt 200 || "$HTTP_STATUS" -ge 300 ]]; then
-            echo "❌ Failed to cancel order (HTTP $HTTP_STATUS)"
-            exit 1
-          fi
-          echo "✅ Order cancelled successfully"
+            -d '{"status":"cancelled"}'

@@ -6,6 +6,7 @@ import { buildStorageStateWithListBypass } from '../support/qa/recaptcha-bypass'
 
 /* https://playwright.dev/docs/test-configuration */
 export default defineConfig<TestOptions>({
+	metadata: { bulkDiscounts: true, bulkProduction: true, bulkState: 'NJ' },
 	testDir: './../tests',
 	testIgnore: ['**/admin-drop-tests/**'],
 	timeout: 10 * 60000,
