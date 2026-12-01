@@ -82,13 +82,13 @@ jobs:
         run: node scripts/health/collect-order-ids.js
   cleanup:
     name: Cleanup Cancel Test Orders
-    needs: workflow_dispatch
+    needs: smoke-test-prod-co
     runs-on: ubuntu-latest
-    if: ${{ always() && needs.workflow_dispatch.outputs.order_ids_json != '' && needs.workflow_dispatch.outputs.order_ids_json != '[]' }}
+    if: ${{ always() && needs.smoke-test-prod-co.outputs.order_ids_json != '' && needs.smoke-test-prod-co.outputs.order_ids_json != '[]' }}
     strategy:
       fail-fast: false
       matrix:
-        order_id: ${{ fromJson(needs.workflow_dispatch.outputs.order_ids_json) }}
+        order_id: ${{ fromJson(needs.smoke-test-prod-co.outputs.order_ids_json) }}
     env:
       WC_CONSUMER_KEY: ${{ secrets.WOO_CO_PROD_KEY }}
       WC_CONSUMER_SECRET: ${{ secrets.WOO_CO_PROD_SECRET }}

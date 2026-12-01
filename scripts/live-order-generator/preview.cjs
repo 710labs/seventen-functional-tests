@@ -1,8 +1,8 @@
 const { getEnvironment, selectTargets, assertEnvironmentUrl, pickupFacilityId } = require('../../support/live-order-generator/targets.cjs')
 const { customerName, orderProfiles } = require('../../support/live-order-generator/profiles.cjs')
 
-// Parse only the public storefront's add-control metadata. Never execute embedded
-// JavaScript, print HTML, load credentials, create customers, or submit orders.
+// Parse the initial document without evaluating scripts. The browser fallback
+// below reads controls rendered by the shop, without clicking or submitting them.
 function storefrontControls(html) {
 	const markup = html.replace(/<!--[\s\S]*?-->|<script\b[^>]*>[\s\S]*?<\/script\s*>|<style\b[^>]*>[\s\S]*?<\/style\s*>/gi, '')
 	return [...markup.matchAll(/<button\b((?:[^>"']|"[^"]*"|'[^']*')*)>/gi)].flatMap(match => {
@@ -13,7 +13,39 @@ function storefrontControls(html) {
 	})
 }
 
-async function preview({ environment = getEnvironment('live-stage'), selection = 'blaze', fetchImpl = fetch } = {}) {
+async function renderedStorefrontControls({ environment, target, url }) {
+	const { chromium } = require('@playwright/test')
+	const browser = await chromium.launch({ headless: true })
+	try {
+		const context = await browser.newContext()
+		const page = await context.newPage()
+		await page.route('**/*', async route => {
+			const request = route.request(), destination = new URL(request.url())
+			if (request.isNavigationRequest() && request.frame() === page.mainFrame() && destination.origin !== environment.url) {
+				await route.abort(); return
+			}
+			if (destination.origin === environment.url && (destination.searchParams.has('add-to-cart') ||
+				/^(checkout|add_to_cart)$/.test(destination.searchParams.get('wc-ajax') || '') ||
+				(request.method() !== 'GET' && /\/(checkout|cart|orders)(\/|$)/.test(destination.pathname)))) {
+				await route.abort(); return
+			}
+			await route.continue()
+		})
+		const response = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 20000 })
+		if (!response?.ok()) throw new Error('Storefront document did not load')
+		await page.getByRole('heading', { name: target.store, exact: true }).waitFor({ state: 'visible', timeout: 15000 })
+		const controls = page.locator('button.fasd_to_cart[data-instance][data-facility][data-method]')
+		await controls.first().waitFor({ state: 'attached', timeout: 20000 })
+		return await controls.evaluateAll(elements => elements.map(element => ({
+			instanceId: element.getAttribute('data-instance'), facilityId: element.getAttribute('data-facility'), method: element.getAttribute('data-method'),
+		})))
+	} catch {
+		throw new Error('Rendered storefront preview could not confirm the shop pickup metadata')
+	} finally { await browser.close() }
+}
+
+async function preview({ environment = getEnvironment('live-stage'), selection = 'blaze', fetchImpl = fetch,
+	renderStorefront = renderedStorefrontControls } = {}) {
 	const results = []
 	for (const target of selectTargets(selection, environment)) {
 		const url = assertEnvironmentUrl(`${environment.url}/shop/${target.slug}/`, environment)
@@ -26,9 +58,12 @@ async function preview({ environment = getEnvironment('live-stage'), selection =
 		const headings = [...html.matchAll(/<h[1-3]\b[^>]*>([\s\S]*?)<\/h[1-3]>/gi)]
 			.map(match => match[1].replace(/<[^>]+>/g, '').replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim())
 		if (!headings.includes(target.store)) throw new Error('Preview did not find the expected store heading; the shop may require sign-in')
-		const controls = storefrontControls(html)
+		let controls = storefrontControls(html)
+		const source = controls.length ? 'initial-html' : 'rendered-storefront'
+		if (!controls.length) controls = await renderStorefront({ environment, target, url: url.href })
 		results.push({ environment: environment.id, store: target.store, storefront: url.href, pos: target.pos,
 			instanceId: target.instanceId, facilityId: pickupFacilityId(target, controls), medicalState: target.medicalState,
+			source,
 			customerNames: orderProfiles.map(profile => customerName(target.pos, profile, 'A7K2Q9', environment)),
 			ordersSubmitted: 0 })
 	}
@@ -41,4 +76,4 @@ if (require.main === module) {
 		.catch(error => { console.error(error.message); process.exitCode = 1 })
 }
 
-module.exports = { preview, storefrontControls }
+module.exports = { preview, storefrontControls, renderedStorefrontControls }

@@ -58,13 +58,18 @@ case before any cart or order submission; Dev's facility ID is never assumed.
 npm run live:stage:preview:blaze
 ```
 
-This command performs a single public GET to Stage's configured March and Ash
-storefront, checks its heading and pickup/instance metadata, and prints the resolved
-facility and sample environment-tagged names. It loads no credentials, registers
-no customers, adds no cart items and submits no orders. A gated shop, HTTP error,
-redirect or ambiguous/missing pickup controls fails the preview explicitly.
-The preview parser and facility selection have synthetic coverage; the live
-preview still needs execution in an environment with network approval available.
+This command fetches Stage's configured March and Ash storefront and checks its
+heading and pickup/instance metadata. If the initial HTML contains only product
+skeletons, a headless browser reads the controls after the shop renders them.
+It prints the resolved facility and sample environment-tagged names. It loads no
+credentials, registers no customers, adds no cart items and submits no orders.
+A gated shop, HTTP error or ambiguous/missing pickup controls fails the preview
+explicitly.
+
+The read-only live preview passed on December 1, 2026: March and Ash - Mission
+Valley advertised Blaze instance 3 and pickup facility 2. Sample names were
+`710_STG_BLZ_R_A7K2Q9` and `710_STG_BLZ_M_A7K2Q9`; zero orders were submitted.
+This confirms the storefront mapping, but does not verify order delivery to Blaze.
 
 ## Order creation and verification
 

@@ -2,6 +2,7 @@
 const fs = require('node:fs')
 const path = require('node:path')
 const { manifest } = require('./result-utils')
+const { validateProductionWorkflow } = require('./production-workflow-validation')
 
 const root = path.resolve(__dirname, '../..')
 const packageJson = require(path.join(root, 'package.json'))
@@ -11,6 +12,11 @@ const workflow = fs.readFileSync(workflowFile, 'utf8')
 
 function assert(condition, message) {
 	if (!condition) throw new Error(message)
+}
+
+for (const file of fs.readdirSync(workflowDirectory).filter(name => /^seventen-thelist-.*-prod-.*\.yml$/.test(name))) {
+	const problems = validateProductionWorkflow(fs.readFileSync(path.join(workflowDirectory, file), 'utf8'))
+	assert(problems.length === 0, `${file}: ${problems.join('; ')}`)
 }
 
 assert(manifest.checks.length === 24, `Expected 24 health checks, found ${manifest.checks.length}`)

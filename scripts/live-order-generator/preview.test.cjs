@@ -26,10 +26,27 @@ test('Stage preview reads the supplied March and Ash shop and discovers its own 
 test('preview rejects sign-in pages, HTTP errors, ambiguous facilities and different instance controls', async () => {
 	for (const html of ['<h1>Sign in</h1>', `<h1>${target.store}</h1>`, `<h1>${target.store}</h1>${control('42')}${control('43')}`,
 		`<h1>${target.store}</h1>${control().replace("data-instance='3'", "data-instance='4'")}`]) {
-		await assert.rejects(preview({ fetchImpl: async () => ({ ok: true, text: async () => html }) }))
+		await assert.rejects(preview({ fetchImpl: async () => ({ ok: true, text: async () => html }), renderStorefront: async () => [] }))
 	}
 	await assert.rejects(preview({ fetchImpl: async () => ({ ok: false, status: 503 }) }), /HTTP 503/)
 	await assert.rejects(preview({ fetchImpl: async () => { throw new Error('private transport error') } }), /could not fetch/)
+})
+
+test('preview reads metadata after the shop renders its initially empty product skeleton', async () => {
+	let rendered = 0
+	const result = await preview({
+		fetchImpl: async () => ({ ok: true, text: async () => `<h1>${target.store}</h1><ul class="products unrendered"><li class="product-skeleton"></li></ul>` }),
+		renderStorefront: async ({ url, target: selected }) => {
+			rendered++
+			assert.match(url, /march-and-ash-mission-valley/)
+			assert.equal(selected.instanceId, '3')
+			return [{ instanceId: '3', facilityId: '5', method: 'pickup' }]
+		},
+	})
+	assert.equal(rendered, 1)
+	assert.equal(result[0].source, 'rendered-storefront')
+	assert.equal(result[0].facilityId, '5')
+	assert.equal(result[0].ordersSubmitted, 0)
 })
 
 test('pickup discovery ignores delivery controls and embedded script templates, and never assumes Dev facility 2', () => {
