@@ -64,8 +64,8 @@ test('medical coverage requires a saved medical profile and cannot be satisfied 
 	t.after(() => fs.rmSync(directory, { recursive: true, force: true }))
 	const { batchId } = createBatch(directory)
 	assert.equal(orderProfiles.length, 2)
-	assert.equal(customerName('dutchie', orderProfiles[0], batchId), `710_DUT_Rec_${batchId}`)
-	assert.equal(customerName('dutchie', orderProfiles[1], batchId), `710_DUT_Med_${batchId}`)
+	assert.equal(customerName('dutchie', orderProfiles[0], batchId), `710_STG_DUT_R_${batchId}`)
+	assert.equal(customerName('dutchie', orderProfiles[1], batchId), `710_STG_DUT_M_${batchId}`)
 	const target = targets[0]
 	for (const profile of orderProfiles) {
 		fs.writeFileSync(path.join(directory, `dutchie-${profile.sequence}.json`), JSON.stringify({
@@ -90,8 +90,8 @@ test('one batch suffix is shared by every POS and profile and reports retain ear
 	const batchId = 'A7K2Q9'
 	const recordedName = customerName('dutchie', profile, batchId)
 	assert.equal(recordedName, customerName('dutchie', profile, batchId))
-	assert.match(recordedName, /^710_DUT_Rec_[0-9A-Z]{6}$/)
-	assert.equal(recordedName.length, 18)
+	assert.match(recordedName, /^710_STG_DUT_R_[0-9A-Z]{6}$/)
+	assert.equal(recordedName.length, 20)
 	assert.equal(isCustomerName(recordedName, 'dutchie', profile), true)
 	assert.equal(isCustomerName(recordedName, 'dutchie', orderProfiles[1]), false)
 	assert.equal(isCustomerName(recordedName, 'dutchie', profile, 'OTHER1'), false)
@@ -106,7 +106,7 @@ test('one batch suffix is shared by every POS and profile and reports retain ear
 		for (const kind of orderProfiles) {
 			const name = customerName(pos, kind, batchId)
 			names.push(name)
-			assert.ok(name.startsWith(`710_${code}_${kind.label}_`))
+			assert.ok(name.startsWith(`710_STG_${code}_${kind.userType === 'med' ? 'M' : 'R'}_`))
 			assert.ok(name.endsWith(`_${batchId}`))
 			assert.equal(isCustomerName(name, pos, kind), true)
 			assert.ok(name.length <= 20)

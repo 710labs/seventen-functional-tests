@@ -8,7 +8,8 @@ function isQueuedTest(test) {
 }
 
 function reportingOutcome(test) {
-	if (test.outcome() === 'skipped' && test.annotations?.some(annotation => annotation.type === 'queueit') &&
+	const endedSkipped = test.outcome() === 'skipped' || test.results?.at(-1)?.status === 'skipped'
+	if (endedSkipped && test.annotations?.some(annotation => ['queueit', 'inventory-unavailable'].includes(annotation.type)) &&
 		(test.results || []).some(result => ['failed', 'timedOut', 'interrupted'].includes(result.status))) return 'unexpected'
 	return test.outcome()
 }

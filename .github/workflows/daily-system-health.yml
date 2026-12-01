@@ -139,7 +139,7 @@ jobs:
     permissions:
       contents: read
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       max-parallel: 2
@@ -430,12 +430,25 @@ jobs:
         if: always() && steps.health.outcome != 'success'
         run: exit 1
 
+  live-dev-order-generator:
+    name: Live Dev — Rec/Med orders and POS transmission
+    needs: live-dev-pos
+    if: ${{ !cancelled() }}
+    uses: ./.github/workflows/live-stage-order-generator.yml
+    with:
+      target_environment: live-dev
+      pos: all
+      publish_health: true
+      notify_slack: false
+    secrets: inherit
+
   live-stage-order-generator:
     name: Live Stage — Rec/Med orders and POS transmission
     needs: live-stage-pos
     if: ${{ !cancelled() }}
     uses: ./.github/workflows/live-stage-order-generator.yml
     with:
+      target_environment: live-stage
       pos: all
       publish_health: true
       notify_slack: false
@@ -605,6 +618,7 @@ jobs:
       - live-stage
       - live-stage-pos
       - live-stage-order-generator
+      - live-dev-order-generator
       - standalone-smokes
       - pos-last-ten
     if: always()

@@ -9,10 +9,10 @@ type LiveUserType = 'rec' | 'med'
 type CartFlowOptions = {
 	step?: <T>(name: string, action: () => Promise<T>) => Promise<T>
 	medicalCardPath?: string
-	medicalCardState?: 'CA' | 'MI'
+	medicalCardState?: 'CA' | 'MI' | 'CO'
 	medicalProfileVerified?: boolean
 	requireMedicalProduct?: boolean
-	// Explicit targets are used by the Stage order generator; ordinary smoke tests
+	// Explicit targets are used by the Dev/Stage order generator; ordinary smoke tests
 	// continue to discover their storefront from the registration cart.
 	target?: { storefrontUrl: string; instanceId: string; facilityId: string; method: string }
 	startWithEmptyCart?: boolean

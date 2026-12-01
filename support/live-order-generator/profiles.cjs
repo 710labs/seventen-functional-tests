@@ -1,4 +1,5 @@
 const { assertBatchId } = require('./batch.cjs')
+const { getEnvironment } = require('./targets.cjs')
 
 const orderProfiles = [
 	{ sequence: 1, userType: 'rec', label: 'Rec', customerType: 'recreational' },
@@ -12,14 +13,22 @@ function namePrefix(pos, profile) {
 	return `710_${posCodes[pos]}_${profile.label}`
 }
 
-function customerName(pos, profile, batchId) {
-	return `${namePrefix(pos, profile)}_${assertBatchId(batchId)}`
+function customerName(pos, profile, batchId, environment = getEnvironment()) {
+	namePrefix(pos, profile)
+	const id = getEnvironment(typeof environment === 'string' ? environment : environment.id).id
+	return `710_${id === 'live-dev' ? 'DEV' : 'STG'}_${posCodes[pos]}_${profile.userType === 'med' ? 'M' : 'R'}_${assertBatchId(batchId)}`
 }
 
-function isCustomerName(name, pos, profile, batchId) {
-	if (batchId !== undefined) return name === customerName(pos, profile, batchId)
-	const prefix = `${namePrefix(pos, profile)}_`
+function isCustomerName(name, pos, profile, batchId, environment = getEnvironment()) {
 	if (typeof name !== 'string') return false
+	if (/^710_(DEV|STG)_/.test(name)) {
+		const prefix = customerName(pos, profile, '000000', environment).slice(0, -6)
+		return name.startsWith(prefix) && (batchId !== undefined
+			? name === customerName(pos, profile, batchId, environment) : /^[0-9A-Z]{6}$/.test(name.slice(prefix.length)))
+	}
+	// Preserve evidence written before environment identifiers were introduced.
+	if (batchId !== undefined) return name === `${namePrefix(pos, profile)}_${assertBatchId(batchId)}`
+	const prefix = `${namePrefix(pos, profile)}_`
 	if (name.startsWith(prefix)) {
 		const suffix = name.slice(prefix.length)
 		return /^[0-9A-Z]{6}$/.test(suffix)

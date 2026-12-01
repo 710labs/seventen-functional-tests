@@ -26,7 +26,7 @@ on:
         default: '3'
 jobs:
   smoke-test-prod-nj:
-    timeout-minutes: 60
+    timeout-minutes: 180
     permissions:
       contents: read
     runs-on: ubuntu-24.04
@@ -49,6 +49,7 @@ jobs:
       SLACK_BOT_USER_OAUTH_TOKEN: ${{ secrets.PW_TESTS_SLACKBOT_TOKEN}}
       SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
     outputs:
+      order-id: ${{ steps.extract.outputs.orderID }}
       order_ids_json: ${{ steps.extract.outputs.order_ids_json }}
     steps:
       - uses: actions/checkout@v4
@@ -70,15 +71,17 @@ jobs:
           secret-key: ${{ secrets.S3_SECRET }}
       - name: Install Playwright
         run: npx playwright install --with-deps
-      - name: Run Playwright tests
+      - name: Clear previous production order IDs
+        run: rm -f order_id.txt order_ids.txt
+      - name: Run smoke and advertised bulk discount tests
         id: smoke_test
         run: npm run smoke:test:prod:nj
       - name: Read recorded order IDs
         if: always()
         id: extract
-        run: node scripts/health/collect-order-ids.js order_ids.txt
+        run: node scripts/health/collect-order-ids.js
   cleanup:
-    name: Cleanup Cancel Test Order
+    name: Cleanup Cancel Test Orders
     needs: smoke-test-prod-nj
     runs-on: ubuntu-latest
     if: ${{ always() && needs.smoke-test-prod-nj.outputs.order_ids_json != '' && needs.smoke-test-prod-nj.outputs.order_ids_json != '[]' }}

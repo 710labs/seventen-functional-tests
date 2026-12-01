@@ -6,10 +6,11 @@ const { sanitizeFailure } = require('../security/failure-diagnostics')
 const { safeReportUrl } = require('../hosted-reports/session')
 const { buildSlackMessage } = require('../live-order-generator/send-slack.cjs')
 const { markdown: orderBatchMarkdown } = require('../live-order-generator/summarize.cjs')
+const { INVENTORY_REASON } = require('../security/inventory-status')
 
 const failureStatuses = new Set(['failed', 'missing', 'cancelled', 'blocked', 'unknown'])
-const validStatuses = new Set(['passed', 'queued', ...failureStatuses])
-const emoji = { queued: '⏳', passed: '✅', failed: '❌', missing: '❓', cancelled: '⛔', blocked: '🚫', unknown: '❓' }
+const validStatuses = new Set(['passed', 'queued', 'skipped', ...failureStatuses])
+const emoji = { skipped: '⏭️', queued: '⏳', passed: '✅', failed: '❌', missing: '❓', cancelled: '⛔', blocked: '🚫', unknown: '❓' }
 
 function walkJson(directory) {
 	if (!fs.existsSync(directory)) return []
@@ -80,7 +81,7 @@ function aggregate(directory) {
 		{ expected: results.length },
 	)
 	const hasFailure = results.some(result => failureStatuses.has(result.status))
-	const status = hasFailure ? 'failed' : totals.queued ? 'queued' : 'passed'
+	const status = hasFailure ? 'failed' : totals.queued ? 'queued' : totals.skipped === results.length ? 'skipped' : 'passed'
 	return {
 		schemaVersion: 1,
 		status,
@@ -98,32 +99,38 @@ function markdownCell(value) {
 function toMarkdown(summary) {
 	const passed = summary.totals.passed || 0
 	const queued = summary.totals.queued || 0
-	const failed = summary.totals.expected - passed - queued
-	const titleEmoji = summary.status === 'passed' ? '🟢' : summary.status === 'queued' ? '⏳' : '🔴'
+	const skipped = summary.totals.skipped || 0
+	const failed = summary.totals.expected - passed - queued - skipped
+	const titleEmoji = summary.status === 'passed' ? '🟢' : summary.status === 'skipped' ? '⏭️' : summary.status === 'queued' ? '⏳' : '🔴'
 	const lines = [
 		`# ${titleEmoji} Daily System Health`,
 		'',
-		`**${passed}/${summary.totals.expected} passed** · ${failed} failed/missing${queued ? ` · ${queued} QueueIt deferred` : ''}`,
+		`**${passed}/${summary.totals.expected} passed** · ${failed} failed/missing${skipped ? ` · ${skipped} skipped` : ''}${queued ? ` · ${queued} QueueIt deferred` : ''}`,
 		'',
 		'| Status | Check | Result |',
 		'|---|---|---|',
 	]
 	for (const result of summary.results) {
-		const detail = result.status === 'queued' ? 'QueueIt active — checks deferred' : result.failureSummary?.[0] || (result.counts ? `${result.counts.passed} tests passed` : result.status)
+		const detail = result.status === 'queued' ? 'QueueIt active — checks deferred' : result.counts?.inventorySkipped
+			? `${result.counts.passed} passed; ${result.counts.inventorySkipped} skipped. ${INVENTORY_REASON}`
+			: result.failureSummary?.[0] || (result.counts ? `${result.counts.passed} tests passed` : result.status)
 		const url = result.reportUrl || result.runUrl
 		const renderedDetail = url ? `[${markdownCell(detail)}](${url})` : markdownCell(detail)
 		lines.push(`| ${emoji[result.status] || '❓'} | ${markdownCell(result.label)} | ${renderedDetail} |`)
 	}
-	const batch = summary.results.find(result => result.id === 'live-stage-order-generator')?.details?.orderBatch
-	if (batch) lines.push('', orderBatchMarkdown(batch))
+	for (const environment of ['dev', 'stage']) {
+		const batch = summary.results.find(result => result.id === `live-${environment}-order-generator`)?.details?.orderBatch
+		if (batch) lines.push('', orderBatchMarkdown(batch))
+	}
 	return `${lines.join('\n')}\n`
 }
 
 function toSlack(summary) {
 	const passed = summary.totals.passed || 0
 	const queued = summary.totals.queued || 0
-	const failed = summary.totals.expected - passed - queued
-	const titleEmoji = summary.status === 'passed' ? '🟢' : summary.status === 'queued' ? '⏳' : '🔴'
+	const skipped = summary.totals.skipped || 0
+	const failed = summary.totals.expected - passed - queued - skipped
+	const titleEmoji = summary.status === 'passed' ? '🟢' : summary.status === 'skipped' ? '⏭️' : summary.status === 'queued' ? '⏳' : '🔴'
 	const resultsById = new Map(summary.results.map(result => [result.id, result]))
 	const status = check => emoji[resultsById.get(check.id)?.status] || '❓'
 	const formatMarkdownTable = (headers, rows) => {
@@ -192,7 +199,7 @@ function toSlack(summary) {
 		},
 		{
 			type: 'context',
-			elements: [{ type: 'mrkdwn', text: `${failed} failed/missing${queued ? ` · ${queued} QueueIt deferred` : ''}` }],
+			elements: [{ type: 'mrkdwn', text: `${failed} failed/missing${skipped ? ` · ${skipped} skipped` : ''}${queued ? ` · ${queued} QueueIt deferred` : ''}` }],
 		},
 		{ type: 'divider' },
 		{
@@ -222,19 +229,25 @@ function toSlack(summary) {
 			text: { type: 'mrkdwn', text: formatMarkdownTable(['Application', 'Environment', 'Status'], conciergeRows) },
 		},
 	]
-	const batchResult = resultsById.get('live-stage-order-generator')
-	if (batchResult?.details?.orderBatch) {
+	for (const environment of ['dev', 'stage']) {
+		const batchResult = resultsById.get(`live-${environment}-order-generator`)
+		if (!batchResult?.details?.orderBatch) continue
 		const batchBlocks = buildSlackMessage(batchResult.details.orderBatch, {
 			jobStatus: batchResult.status === 'passed' ? 'success' : 'failure',
 		}).blocks.filter(block => block.type !== 'header')
 		const insertAt = blocks.findIndex(block => block.text?.text === '*CONCIERGE STORES*') - 1
 		blocks.splice(insertAt, 0,
 			{ type: 'divider' },
-			{ type: 'section', text: { type: 'mrkdwn', text: '*LIVE STAGE POS ORDER BATCH*' } },
+			{ type: 'section', text: { type: 'mrkdwn', text: `*LIVE ${environment.toUpperCase()} POS ORDER BATCH*` } },
 			...batchBlocks,
 		)
 	}
 	if (queued) blocks.push({ type: 'context', elements: [{ type: 'mrkdwn', text: '⏳ QueueIt active — checks deferred. Storefront validation will resume on the next run after the queue clears.' }] })
+	const inventoryChecks = manifest.checks.filter(check => resultsById.get(check.id)?.counts?.inventorySkipped > 0)
+	if (inventoryChecks.length) blocks.push({ type: 'section', text: { type: 'mrkdwn',
+		text: `*Skipped — stock unavailable*\n${INVENTORY_REASON}\n` + inventoryChecks.map(check =>
+			`${check.label}: ${resultsById.get(check.id).counts.inventorySkipped} skipped`).join('\n'),
+	} })
 	// Only fixed diagnostic codes enter Slack; never forward failureSummary,
 	// which may contain business-result data from non-Playwright checks.
 	const diagnosticLines = manifest.checks.flatMap(check => {

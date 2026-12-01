@@ -16,7 +16,7 @@ for (const origin of BULK_ORIGINS) {
 }
 
 for (const value of [
-	undefined, '', 'https://thelist.710labs.com', 'https://127.0.0.1',
+	undefined, '', 'https://thelist-dev.710labs.com.evil.example', 'https://127.0.0.1',
 	...BULK_ORIGINS.flatMap(origin => [
 		origin.replace('https:', 'http:'), `${origin}:8443`, `${origin}.example.org`,
 		`${origin}@evil.example`, origin.replace('https://', 'https://user:password@'), `${origin}.`,

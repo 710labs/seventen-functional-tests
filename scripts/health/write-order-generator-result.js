@@ -1,6 +1,6 @@
-const path = require('node:path')
 const { getCheck, writeResult } = require('./result-utils')
 const { summarize } = require('../live-order-generator/summarize.cjs')
+const { getEnvironment, resultDirectory } = require('../../support/live-order-generator/targets.cjs')
 
 function buildResult(orderBatch, jobStatus = 'success') {
 	const passed = orderBatch.orders.filter(order => order.status === 'verified').length
@@ -23,8 +23,15 @@ function buildResult(orderBatch, jobStatus = 'success') {
 }
 
 if (require.main === module) {
-	const check = getCheck('live-stage-order-generator')
-	const result = buildResult(summarize(path.resolve('output/live-order-generator'), 'all'), process.env.GENERATOR_JOB_STATUS || 'success')
+	const environment = getEnvironment()
+	const check = getCheck(`${environment.id}-order-generator`)
+	let result
+	try {
+		result = buildResult(summarize(resultDirectory(environment), 'all', environment), process.env.GENERATOR_JOB_STATUS || 'success')
+	} catch {
+		result = { status: 'failed', failureSummary: ['Order batch setup or sandbox target configuration failed.'],
+			counts: { passed: 0, failed: 8, flaky: 0, skipped: 0 } }
+	}
 	writeResult(check, result)
 	process.exitCode = result.status === 'passed' ? 0 : 1
 }

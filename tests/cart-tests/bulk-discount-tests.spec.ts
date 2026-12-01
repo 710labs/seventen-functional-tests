@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { bulkStateProfiles } from '../../support/bulk-discounts/state-profiles'
 import { getRatesBucketForUsage } from '../../utils/usage-types'
-import { readStoreTaxConfiguration } from '../../support/bulk-discounts/store-tax-configuration'
+import { readStoreTaxConfiguration, readStoreTaxConfigurationWithRounding } from '../../support/bulk-discounts/store-tax-configuration'
 import { test, expect } from '../../options'
 import { AgeGatePage } from '../../models/age-gate-page'
 import { ListPasswordPage } from '../../models/list-password-protect-page'
@@ -12,6 +12,7 @@ import { ShopPage, ProductInventoryUnavailableError, type CategoryProductCandida
 import { CartPage } from '../../models/cart-page'
 import { CheckoutPage } from '../../models/checkout-page'
 import { OrderReceivedPage } from '../../models/order-recieved-page'
+import { skipUnavailableListInventory } from '../../support/list-inventory'
 
 const rules = require('../../support/bulk-discounts/rules.json')
 const { expectedCart: calculateExpectedCart } = require('../../support/bulk-discounts/oracle.cjs')
@@ -19,7 +20,9 @@ const { rulesForEnvironment } = require('../../support/bulk-discounts/tax-profil
 const { rulesWithCartTaxRates } = require('../../support/bulk-discounts/cart-tax-rates.cjs')
 const { bindCategoryIds, remapPlanCategories } = require('../../support/bulk-discounts/categories.cjs')
 const { resolvePlan, goldenPlans, ScenarioInventoryUnavailableError } = require('../../support/bulk-discounts/scenarios.cjs')
-const { assertBulkBaseUrl, assertBulkNavigationUrl } = require('../../support/bulk-discounts/environment.cjs')
+const { assertBulkBaseUrl, assertBulkNavigationUrl, PRODUCTION_ORIGINS } = require('../../support/bulk-discounts/environment.cjs')
+const { rulesFromAdvertisedOffers, tierQuantities, advertisedJourney } = require('../../support/bulk-discounts/advertised-rules.cjs')
+const { trackBulkOrders } = require('../../support/bulk-discounts/order-recording.cjs')
 
 type CartLine = {
 	productId: number; categoryIds: number[]; qty: number; unitPrice: string; isFreeBogoUnit: boolean
@@ -32,6 +35,8 @@ for (const profile of bulkStateProfiles) {
 		test.describe.configure({ retries: 0 })
 		let liveRules: ReturnType<typeof rulesForEnvironment>
 		let isStage: boolean
+		let isProduction: boolean
+		let orderTracker: ReturnType<typeof trackBulkOrders> | undefined
 		let taxRatesCaptured = false
 		let captureTaxRules: () => Promise<void>
 		const expectedCart = (lines: CartLine[], user = 'plain') => {
@@ -53,12 +58,23 @@ for (const profile of bulkStateProfiles) {
 			signedIn = false
 			cartTouched = false
 			cleanupUser = undefined
-			// Stage runs each state through its existing state job; production remains excluded.
-			test.skip(testInfo.config.metadata.bulkDiscounts !== true, 'Bulk rules are enabled only in the dev and staging configurations')
+			orderTracker = undefined
+			test.skip(testInfo.config.metadata.bulkDiscounts !== true, 'Bulk rules are not enabled in this configuration')
+			isProduction = testInfo.config.metadata.bulkProduction === true
+			// Skip other state/project groups before reading this state's host or creating accounts.
+			if (isProduction) {
+				test.skip(testInfo.config.metadata.bulkState !== profile.state, 'Production profiles run only on their matching state host')
+				test.skip(testInfo.project.name !== 'Desktop Chrome', 'Production bulk rollout starts with desktop')
+			}
 			const targetOrigin = assertBulkBaseUrl(baseURL)
 			isStage = targetOrigin === 'https://thelist-stage.710labs.com'
-			test.skip(profile.state !== 'CA' && !isStage, 'Additional state coverage is enabled on Stage')
-			liveRules = rulesForEnvironment(targetOrigin)
+			if (isProduction) {
+				expect(targetOrigin, 'Production bulk state must match its exact host').toBe(PRODUCTION_ORIGINS[profile.state])
+				liveRules = structuredClone({ ...rules, taxes: [] })
+			} else {
+				test.skip(profile.state !== 'CA' && !isStage, 'Additional state coverage is enabled on Stage')
+				liveRules = rulesForEnvironment(targetOrigin)
+			}
 			taxRatesCaptured = false
 			await page.context().route('**/*', async route => {
 				const request = route.request()
@@ -74,8 +90,8 @@ for (const profile of bulkStateProfiles) {
 			login = new LoginPage(page)
 			createAccount = new CreateAccountPage(page, qaClient)
 			orderReceived = new OrderReceivedPage(page)
-			await new AgeGatePage(page).passAgeGate()
-			await new ListPasswordPage(page).submitPassword(process.env.CHECKOUT_PASSWORD || '')
+			const needsPassword = await new AgeGatePage(page).passAgeGate({ allowDirectRegistration: profile.state === 'FL' && isProduction })
+			if (needsPassword) await new ListPasswordPage(page).submitPassword(process.env.CHECKOUT_PASSWORD || '')
 			const caseName = testInfo.annotations.find(annotation => annotation.type === 'bulk-case')?.description
 			if (!caseName) throw new Error('Bulk tests must identify their scenario for account and order naming')
 			const caseSlug = caseName.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 12)
@@ -101,9 +117,12 @@ for (const profile of bulkStateProfiles) {
 			await cart.verifyEmpty()
 			captureTaxRules = async () => {
 				const metadata = await cart.getTaxRateMetadata()
-				const configuredRates = profile.state === 'CA' ? undefined
+				const productionTax = isProduction ? await readStoreTaxConfigurationWithRounding(browser, targetOrigin, storageState, getRatesBucketForUsage(profile.usage)) : undefined
+				const configuredRates = productionTax?.rates ?? (profile.state === 'CA' ? undefined
 					: await readStoreTaxConfiguration(browser, targetOrigin, storageState, getRatesBucketForUsage(profile.usage))
-				if (profile.state !== 'CA' && !Array.isArray(configuredRates)) throw new Error(`Missing tax configuration for ${profile.state} ${profile.usage}`)
+				)
+				if (productionTax) liveRules.taxRounding = productionTax.rounding
+				if ((profile.state !== 'CA' || isProduction) && !Array.isArray(configuredRates)) throw new Error(`Missing tax configuration for ${profile.state} ${profile.usage}`)
 				const location = configuredRates && metadata.length === 0 ? await shop.getFulfillmentTaxLocation() : undefined
 				liveRules = rulesWithCartTaxRates(liveRules, metadata, configuredRates, location)
 				if (location) testInfo.annotations.push({ type: 'tax-jurisdiction', description: `${location.country}-${location.state}: no configured taxes` })
@@ -111,6 +130,8 @@ for (const profile of bulkStateProfiles) {
 		})
 
 		test.afterEach(async () => {
+			// Flush order IDs before cart cleanup, including after failed confirmation assertions.
+			if (orderTracker) await orderTracker.stop()
 			if (cartTouched) {
 				if (!signedIn) {
 					if (!cleanupUser) throw new Error('Cannot clean cart without the test account session')
@@ -122,14 +143,28 @@ for (const profile of bulkStateProfiles) {
 		})
 
 		async function catalogue(): Promise<CategoryProductCandidate[]> {
-			await shop.openStorefrontForFulfillment(profile.fulfillment)
-			test.info().annotations.push({ type: 'fulfillment-store', description: await shop.getFulfillmentLabel() })
-			const categoryIds = await shop.getCategoryIdsBySlug(rules.bulkRules.map(rule => rule.categorySlug), { allowMissing: isStage })
-			liveRules = bindCategoryIds(liveRules, categoryIds, { allowMissing: isStage })
+			if (!await shop.openStorefrontForFulfillment(profile.fulfillment, { allowEmpty: isProduction })) {
+				skipUnavailableListInventory()
+			}
+			const storeLabel = await shop.getFulfillmentLabel()
+			test.info().annotations.push({ type: 'fulfillment-store', description: storeLabel })
+			const categoryIds = await shop.getCategoryIdsBySlug(rules.bulkRules.map(rule => rule.categorySlug), { allowMissing: isStage || isProduction })
+			liveRules = bindCategoryIds(liveRules, categoryIds, { allowMissing: isStage || isProduction })
 			test.info().annotations.push({ type: 'category-map', description: JSON.stringify(categoryIds) })
+			const products = await shop.getCategoryProducts(liveRules.bulkRules.map(rule => rule.categoryId), profile.usage,
+				{ readBulkOffers: isStage || isProduction, readBulkTiers: isProduction })
+			if (isProduction) liveRules = rulesFromAdvertisedOffers(products, liveRules)
+			if (isProduction) {
+				for (const rule of liveRules.bulkRules.filter(rule => rule.enabled)) {
+					test.info().annotations.push({ type: 'advertised-bulk-rule', description: JSON.stringify({ category: rule.categorySlug, tiers: rule.tiers }) })
+				}
+			}
 			test.info().annotations.push({ type: 'bulk-rules', description: liveRules.bulkRules
 				.map(rule => `${rule.categoryName}: ${rule.enabled === false ? 'no bulk discount' : 'enabled'}`).join(', ') })
-			const products = await shop.getCategoryProducts(liveRules.bulkRules.map(rule => rule.categoryId), profile.usage, { readBulkOffers: isStage })
+			if (isProduction && !liveRules.bulkRules.some(rule => rule.enabled)) {
+				if (!products.length && !(await shop.getAddableStorefrontProducts(profile.usage)).length) skipUnavailableListInventory()
+				notApplicable('The selected shop has no advertised bulk discounts on addable products (including exclusive or bundle-only drops)')
+			}
 			for (const product of products) {
 				expect(liveRules.bulkRules.filter(rule => product.categoryIds.includes(rule.categoryId)),
 					`Product ${product.productId} must not belong to multiple bulk categories`).toHaveLength(1)
@@ -141,7 +176,7 @@ for (const profile of bulkStateProfiles) {
 			cartTouched = true
 			const used = new Set<number>()
 			for (const [index, line] of lines.entries()) {
-				const candidates = products.filter(product => !used.has(product.productId) && product.productId !== rules.bogo.productId &&
+				const candidates = products.filter(product => !used.has(product.productId) && product.productId !== liveRules.bogo.productId &&
 					liveRules.bulkRules.some(rule => line.categoryIds.includes(rule.categoryId) && product.categoryIds.includes(rule.categoryId)))
 					.sort((a, b) => Number(b.productId === line.productId) - Number(a.productId === line.productId) || Number(a.unitPrice) - Number(b.unitPrice) || a.productId - b.productId)
 				const selected = await shop.addQuantityCapableProduct(candidates, cart, requiredQuantities[index], profile.usage)
@@ -153,23 +188,27 @@ for (const profile of bulkStateProfiles) {
 
 		function notApplicable(reason: string): undefined {
 			test.info().annotations.push({ type: 'bulk-not-applicable', description: reason })
+			if (isProduction) test.skip(true, reason)
 			return undefined
 		}
 
 		async function prepareScenario(referenceCategoryIds: number[], makeLines: (products: CategoryProductCandidate[]) => CartLine[],
 			requiredQuantities?: (lines: CartLine[]) => number[]) {
 			let products = await catalogue()
-			if (isStage) {
+			if (isStage || isProduction) {
 				for (const categoryId of new Set(referenceCategoryIds)) {
 					const reference = rules.bulkRules.find(rule => rule.categoryId === categoryId)
 					if (!reference) throw new Error(`Unknown scenario category: ${categoryId}`)
 					const rule = liveRules.bulkRules.find(live => live.categorySlug === reference.categorySlug)
 					if (!rule) return notApplicable(`${reference.categoryName}: category is unavailable`)
-					const eligible = products.filter(product => product.categoryIds.includes(rule.categoryId) && product.productId !== rules.bogo.productId)
+					if (isProduction && !rule.enabled) return notApplicable(`${rule.categoryName}: the selected shop does not advertise a bulk discount`)
+					const eligible = products.filter(product => product.categoryIds.includes(rule.categoryId) && product.productId !== liveRules.bogo.productId)
 					if (!eligible.length) return notApplicable(`${rule.categoryName}: no addable products at the selected store`)
 					if (rule.enabled !== false && !eligible.some(product => product.hasBulkOffer)) {
+						if (isProduction) throw new Error(`${rule.categoryName}: expected production offer is missing from the selected store`)
 						return notApplicable(`${rule.categoryName}: the selected store does not advertise this bulk discount`)
 					}
+					if (isProduction && rule.enabled) await shop.verifyProductPricingOffers(eligible.find(product => product.hasBulkOffer)!, rule.tiers, profile.usage)
 				}
 				// Only use advertised offers for active rules. Keep Doinks as a full-price control.
 				products = products.filter(product => product.hasBulkOffer ||
@@ -180,12 +219,14 @@ for (const profile of bulkStateProfiles) {
 				await buildCart(lines, products, requiredQuantities?.(lines))
 				return { lines, products }
 			} catch (error) {
-				if (!isStage || !(error instanceof ScenarioInventoryUnavailableError || error instanceof ProductInventoryUnavailableError)) throw error
+				if (!(isStage || isProduction) || !(error instanceof ScenarioInventoryUnavailableError || error instanceof ProductInventoryUnavailableError)) throw error
+				if (isProduction) skipUnavailableListInventory(undefined, true)
 				return notApplicable(error.message)
 			}
 		}
 
 		function prepareJourney(id: string, requiredQuantities?: (lines: CartLine[]) => number[]) {
+			if (isProduction) return prepareScenario([], products => resolvePlan(advertisedJourney(id, liveRules, products), products, liveRules).requests, requiredQuantities)
 			const plan = goldenPlans.find(plan => plan.id === id)
 			return prepareScenario(plan.lines.map(line => line.categoryId), products =>
 				resolvePlan(remapPlanCategories(plan, rules, liveRules), products, liveRules).requests, requiredQuantities)
@@ -218,9 +259,12 @@ for (const profile of bulkStateProfiles) {
 				}
 				if (!companion) {
 					const product = [...products].sort((a, b) => Number(b.unitPrice) - Number(a.unitPrice))
-						.find(product => product.productId !== rules.bogo.productId &&
+						.find(product => product.productId !== liveRules.bogo.productId &&
 							product.categoryIds.every(id => !scenarioCategories.has(id)))
-					if (!product) throw new Error('Need a companion product outside the scenario categories to meet the order minimum')
+					if (!product) {
+						if (isProduction) return notApplicable('No companion product outside the scenario categories can satisfy the selected store minimum')
+						throw new Error('Need a companion product outside the scenario categories to meet the order minimum')
+					}
 					await shop.openStorefrontForFulfillment(profile.fulfillment)
 					await shop.addSelectedProducts([product], cart, profile.usage)
 					companion = { productId: product.productId, categoryIds: product.categoryIds,
@@ -237,54 +281,62 @@ for (const profile of bulkStateProfiles) {
 			const expected = expectedCart(lines)
 			test.info().annotations.push({ type: 'order-reference', description: cleanupUser.orderNote })
 			await cart.goToCheckout()
+			orderTracker = trackBulkOrders(checkout.page, new URL(checkout.page.url()).origin)
 			await checkout.submitDiscountOrder(expected, cleanupUser.orderNote)
+			await orderReceived.getOrderNumber()
+			expect((await orderTracker.flush()).length, 'The created order must be recorded before its total is checked').toBeGreaterThan(0)
 			const orderNumber = await orderReceived.verifyDiscountedTotal(expected)
 			test.info().annotations.push({ type: 'order', description: String(orderNumber) })
 		}
 
 		for (const rule of rules.bulkRules) {
-			test(`${rule.categoryName}: 2 → 3 → 4 → 5 → 6 → 4 → 5 units and order placement`,
+			test(`${rule.categoryName}: quantity tier boundaries and order placement`,
 				{ annotation: { type: 'bulk-case', description: `${rule.categoryName} Tiers` } }, async () => {
-				const prepared = await prepareScenario([rule.categoryId], products => {
-					const categoryId = liveRules.bulkRules.find(live => live.categorySlug === rule.categorySlug).categoryId
-					const product = products.find(product => product.categoryIds.includes(categoryId) && product.productId !== rules.bogo.productId)
-					if (!product) throw new Error(`Need an addable product in category ${rule.categorySlug} (${categoryId})`)
-					return [{ productId: product.productId, categoryIds: product.categoryIds, unitPrice: product.unitPrice, qty: 2, isFreeBogoUnit: false }]
-				}, () => [6])
-				if (!prepared) return
-				const { lines: [line], products } = prepared
-				for (const quantity of [2, 3, 4, 5, 6, 4, 5]) {
-					await test.step(`Verify ${quantity} paid units`, async () => {
-						if (quantity !== line.qty) await cart.setProductQuantity(line.productId, quantity)
-						line.qty = quantity
-						await verifyCart([line])
-					})
-				}
-				await submitScenarioOrder([line], products)
-			})
+					let quantities = [2, 3, 4, 5, 6, 4, 5]
+					const prepared = await prepareScenario([rule.categoryId], products => {
+						const liveRule = liveRules.bulkRules.find(live => live.categorySlug === rule.categorySlug)
+						if (isProduction) quantities = tierQuantities(liveRule)
+						const categoryId = liveRule.categoryId
+						const product = products.find(product => product.categoryIds.includes(categoryId) && product.productId !== liveRules.bogo.productId)
+						if (!product) throw new Error(`Need an addable product in category ${rule.categorySlug} (${categoryId})`)
+						return [{ productId: product.productId, categoryIds: product.categoryIds, unitPrice: product.unitPrice, qty: quantities[0], isFreeBogoUnit: false }]
+					}, () => [Math.max(...quantities)])
+					if (!prepared) return
+					const { lines: [line], products } = prepared
+					for (const quantity of quantities) {
+						await test.step(`Verify ${quantity} paid units`, async () => {
+							if (quantity !== line.qty) await cart.setProductQuantity(line.productId, quantity)
+							line.qty = quantity
+							await verifyCart([line])
+						})
+					}
+					await submitScenarioOrder([line], products)
+				})
 		}
 
 		test('J1: cross-SKU tiers, removal and re-addition through order placement',
 			{ annotation: { type: 'bulk-case', description: 'J1 Cross SKU' } }, async () => {
-			const prepared = await prepareJourney('J1', lines => lines.map((line, index) => index === 1 ? 3 : line.qty))
+			const crossSkuHighQuantity = (lines: CartLine[]) => isProduction
+				? liveRules.bulkRules.find(rule => lines[0].categoryIds.includes(rule.categoryId)).tiers.at(-1).min - lines[0].qty : 3
+			const prepared = await prepareJourney('J1', lines => lines.map((line, index) => index === 1 ? crossSkuHighQuantity(lines) : line.qty))
 			if (!prepared) return
 			const { lines, products } = prepared
 			await verifyCart(lines)
-			const secondEighth = lines[1]
-			for (const quantity of [3, 1]) {
-				await cart.setProductQuantity(secondEighth.productId, quantity)
-				secondEighth.qty = quantity
+			const secondProduct = lines[1]
+			for (const quantity of [crossSkuHighQuantity(lines), 1]) {
+				await cart.setProductQuantity(secondProduct.productId, quantity)
+				secondProduct.qty = quantity
 				await verifyCart(lines)
 			}
-			await cart.removeProduct(secondEighth.productId)
-			await verifyCart(lines.filter(line => line !== secondEighth))
+			await cart.removeProduct(secondProduct.productId)
+			await verifyCart(lines.filter(line => line !== secondProduct))
 			await shop.openStorefrontForFulfillment(profile.fulfillment)
-			await shop.addSelectedProducts([products.find(product => product.productId === secondEighth.productId)!], cart, profile.usage)
+			await shop.addSelectedProducts([products.find(product => product.productId === secondProduct.productId)!], cart, profile.usage)
 			await verifyCart(lines)
 			await submitScenarioOrder(lines, products)
 		})
 
-		test('J2: all configured bulk rules and distinct eighth SKUs survive order placement',
+		test('J2: combined bulk categories and distinct eighth SKUs survive order placement',
 			{ annotation: { type: 'bulk-case', description: 'J2 All Categories' } }, async () => {
 			const prepared = await prepareJourney('J2')
 			if (!prepared) return

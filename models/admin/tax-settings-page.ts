@@ -12,6 +12,15 @@ export type StoreTaxConfiguration = {
 export class TaxSettingsPage {
 	constructor(private readonly page: Page) {}
 
+	async readRounding(): Promise<'line' | 'subtotal'> {
+		return test.step('Read store tax rounding without changing settings', async () => {
+			await this.page.goto('/wp-admin/admin.php?page=wc-settings&tab=tax', { waitUntil: 'domcontentloaded' })
+			const rounding = this.page.locator('#woocommerce_tax_round_at_subtotal')
+			await expect(rounding).toBeVisible()
+			return await rounding.isChecked() ? 'subtotal' : 'line'
+		})
+	}
+
 	async readRates(taxClass: 'standard' | 'medical-rate'): Promise<StoreTaxConfiguration[]> {
 		return test.step(`Read ${taxClass} tax configuration`, async () => {
 			await this.page.goto(`/wp-admin/admin.php?page=wc-settings&tab=tax&section=${taxClass}`, { waitUntil: 'domcontentloaded' })

@@ -26,9 +26,9 @@ function writeCheck(directory, check, status = 'passed') {
 	)
 }
 
-test('manifest defines the 23 required checks with unique IDs', () => {
-	assert.equal(manifest.checks.length, 23)
-	assert.equal(new Set(manifest.checks.map(check => check.id)).size, 23)
+test('manifest defines the 24 required checks with unique IDs', () => {
+	assert.equal(manifest.checks.length, 24)
+	assert.equal(new Set(manifest.checks.map(check => check.id)).size, 24)
 })
 
 test('aggregate passes only when every expected check reports passed', () => {
@@ -36,9 +36,9 @@ test('aggregate passes only when every expected check reports passed', () => {
 	manifest.checks.forEach(check => writeCheck(directory, check))
 	const summary = aggregate(directory)
 	assert.equal(summary.status, 'passed')
-	assert.equal(summary.totals.passed, 23)
-	assert.match(toMarkdown(summary), /23\/23 passed/)
-	assert.match(toSlack(summary).blocks[0].text.text, /23\/23 passed/)
+	assert.equal(summary.totals.passed, 24)
+	assert.match(toMarkdown(summary), /24\/24 passed/)
+	assert.match(toSlack(summary).blocks[0].text.text, /24\/24 passed/)
 })
 
 test('aggregate treats a missing result as a failure', () => {
@@ -48,6 +48,30 @@ test('aggregate treats a missing result as a failure', () => {
 	assert.equal(summary.status, 'failed')
 	assert.equal(summary.results.at(-1).status, 'missing')
 	assert.match(summary.results.at(-1).failureSummary[0], /did not produce/)
+})
+
+test('inventory-skipped production checks are not failures and Slack explains the missing stock', () => {
+	const directory = createDirectory()
+	try {
+		manifest.checks.forEach(check => writeCheck(directory, check))
+		const check = manifest.checks.find(check => check.id === 'list-prod-ca')
+		const file = path.join(directory, `${check.id}.json`)
+		const stock = { ...JSON.parse(fs.readFileSync(file)), status: 'skipped',
+			counts: { passed: 0, failed: 0, skipped: 2, inventorySkipped: 2 },
+			skipSummary: 'PRIVATE_SKIP_CANARY', failureSummary: [] }
+		fs.writeFileSync(file, JSON.stringify(stock))
+		const summary = aggregate(directory)
+		assert.equal(summary.status, 'passed')
+		assert.equal(summary.totals.skipped, 1)
+		assert.match(toMarkdown(summary), /0 failed\/missing · 1 skipped/)
+		const slack = JSON.stringify(toSlack(summary))
+		assert.match(slack, /There were no products in stock on the page/)
+		assert.match(slack, /List \/ Prod \/ CA: 2 skipped/)
+		assert.doesNotMatch(slack, /PRIVATE_SKIP_CANARY/)
+		stock.status = 'failed'; stock.counts.failed = 1
+		fs.writeFileSync(file, JSON.stringify(stock))
+		assert.equal(aggregate(directory).status, 'failed')
+	} finally { fs.rmSync(directory, { recursive: true, force: true }) }
 })
 
 test('daily health includes all eight batch rows in one digest and fails an unsuccessful or missing generator', t => {
@@ -89,11 +113,31 @@ test('daily health includes all eight batch rows in one digest and fails an unsu
 		assert.match(toMarkdown(summary), new RegExp(`post=${orderId}&action=edit`))
 	}
 	assert.equal(slack.unfurl_links, false)
+	// Identical Woo IDs on different sites remain separate, correctly linked rows.
+	const devCheck = getCheck('live-dev-order-generator')
+	const devBatch = { ...summarize(ordersDirectory), environment: 'live-dev', batchId: 'DEVB01',
+		orders: summarize(ordersDirectory).orders.map(order => ({ ...order, batchId: 'DEVB01',
+			adminUrl: order.adminUrl.replace('live-stage.', 'live-dev.') })) }
+	writeResult(devCheck, buildResult(devBatch), path.join(healthDirectory, `${devCheck.id}.json`))
+	const combined = toSlack(aggregate(healthDirectory))
+	assert.equal(combined.blocks.filter(block => block.type === 'header').length, 1)
+	assert.equal(combined.blocks.filter(block => block.text?.text === '*LIVE DEV POS ORDER BATCH*').length, 1)
+	assert.equal(combined.blocks.filter(block => block.text?.text === '*LIVE STAGE POS ORDER BATCH*').length, 1)
+	for (let orderId = 78041; orderId < 78049; orderId++) {
+		for (const environment of ['live-dev', 'live-stage']) {
+			assert.ok(JSON.stringify(combined).includes(`https://${environment}.710labs.com/wp-admin/post.php?post=${orderId}&action=edit`))
+		}
+	}
+	assert.ok(combined.blocks.length <= 50)
 	writeResult(check, buildResult(summarize(ordersDirectory), 'failure'), file)
 	assert.equal(aggregate(healthDirectory).status, 'failed')
 	fs.unlinkSync(file)
 	assert.equal(aggregate(healthDirectory).status, 'failed')
 	assert.equal(aggregate(healthDirectory).results.find(result => result.id === check.id).status, 'missing')
+	writeResult(check, buildResult(summarize(ordersDirectory)), file)
+	fs.unlinkSync(path.join(healthDirectory, `${devCheck.id}.json`))
+	assert.equal(aggregate(healthDirectory).status, 'failed')
+	assert.equal(aggregate(healthDirectory).results.find(result => result.id === devCheck.id).status, 'missing')
 })
 
 test('QueueIt is visible as deferred, excluded from failures, and never hides a real failure', () => {
@@ -103,7 +147,7 @@ test('QueueIt is visible as deferred, excluded from failures, and never hides a 
 		const summary = aggregate(directory)
 		assert.equal(summary.status, 'queued')
 		assert.equal(summary.totals.queued, 4)
-		assert.equal(summary.totals.passed, 19)
+		assert.equal(summary.totals.passed, 20)
 		assert.match(toMarkdown(summary), /0 failed\/missing · 4 QueueIt deferred/)
 		const slack = JSON.stringify(toSlack(summary))
 		assert.match(slack, /⏳ Daily System Health/)
@@ -123,7 +167,7 @@ test('aggregate treats a retry-recovered flaky result as passed', () => {
 	manifest.checks.forEach((check, index) => writeCheck(directory, check, index === 0 ? 'flaky' : 'passed'))
 	const summary = aggregate(directory)
 	assert.equal(summary.status, 'passed')
-	assert.equal(summary.totals.passed, 23)
+	assert.equal(summary.totals.passed, 24)
 	assert.equal(summary.totals.flaky, undefined)
 	assert.equal(summary.results[0].status, 'passed')
 	assert.equal(summary.results[0].counts.passed, 1)
@@ -164,7 +208,7 @@ test('Slack lays out linked failures in two-column fields without duplicate repo
 	try {
 		manifest.checks.forEach((check, index) => writeCheck(directory, check, index < 9 ? 'failed' : 'passed'))
 		const summary = aggregate(directory)
-		const reportUrl = id => `https://test-reports.s3.us-east-1.amazonaws.com/run-123/${id}/index.html`
+		const reportUrl = id => `https://test-reports.s3.us-east-1.amazonaws.com/run-124/${id}/index.html`
 		summary.results.forEach(result => {
 			result.reportUrl = reportUrl(result.id)
 			result.hostedReport = { status: 'complete', url: result.reportUrl }
@@ -192,7 +236,7 @@ test('Slack lays out linked failures in two-column fields without duplicate repo
 		// Larger failure sets must retain every link and respect Slack's field limit.
 		summary.results.forEach(result => { result.status = 'failed' })
 		const expanded = toSlack(summary).blocks
-		assert.deepEqual(expanded.filter(block => block.fields).map(block => block.fields.length), [10, 10, 3])
+		assert.deepEqual(expanded.filter(block => block.fields).map(block => block.fields.length), [10, 10, 4])
 		assert.equal(expanded.filter(block => block.text?.text === '*Failure categories*').length, 1)
 		summary.results.forEach(result => { result.status = 'passed' })
 		assert.equal(toSlack(summary).blocks.filter(block => block.fields).length, 0)
@@ -215,7 +259,7 @@ test('Slack uses standard blocks with manifest-driven status tables and no indiv
 	])
 	manifest.checks.forEach(check => writeCheck(directory, check, failedIds.has(check.id) ? 'failed' : 'passed'))
 	const summary = aggregate(directory)
-	summary.runUrl = 'https://github.com/710labs/seventen-functional-tests/actions/runs/123'
+	summary.runUrl = 'https://github.com/710labs/seventen-functional-tests/actions/runs/124'
 	const payload = toSlack(summary)
 	const serialized = JSON.stringify(payload)
 	const listHeadingIndex = payload.blocks.findIndex(block => block.text?.text === '*LIST*')

@@ -4,6 +4,7 @@ const { testId } = require('../security/public-summary-reporter.cjs')
 const { runStatus, readHostedReportSummary } = require('../../scripts/security/summary')
 const { failureLabel } = require('../../scripts/security/failure-diagnostics')
 const { reportingOutcome, isQueuedTest, QUEUEIT_REASON } = require('../../scripts/security/queueit-status')
+const { isInventorySkipped, INVENTORY_REASON } = require('../../scripts/security/inventory-status')
 
 interface TestSummary {
 	passed: number
@@ -11,6 +12,7 @@ interface TestSummary {
 	flaky: number
 	skipped: number
 	queued?: number
+	inventorySkipped?: number
 }
 
 class SlackWebhookReporter implements Reporter {
@@ -43,6 +45,7 @@ class SlackWebhookReporter implements Reporter {
 				this.summary.failed++
 			} else if (outcome === 'skipped') {
 				this.summary.skipped++
+				if (isInventorySkipped(test)) this.summary.inventorySkipped = (this.summary.inventorySkipped || 0) + 1
 			}
 		})
 
@@ -70,13 +73,13 @@ class SlackWebhookReporter implements Reporter {
 			const statusEmoji =
 				failed
 					? ':red_circle:'
-					: status === 'queued' ? ':hourglass_flowing_sand:'
+					: status === 'skipped' ? ':fast_forward:' : status === 'queued' ? ':hourglass_flowing_sand:'
 					: this.summary.flaky > 0
 						? ':large_yellow_circle:'
 						: ':large_green_circle:'
 
 			const statusText =
-				failed ? 'Failed' : status === 'queued' ? QUEUEIT_REASON : this.summary.flaky > 0 ? 'Flaky' : 'Passed'
+				failed ? 'Failed' : status === 'skipped' ? 'Skipped — stock unavailable' : status === 'queued' ? QUEUEIT_REASON : this.summary.flaky > 0 ? 'Flaky' : 'Passed'
 
 			// Link only to the safe workflow summary.
 			const githubUrl = `https://github.com/710labs/seventen-functional-tests/actions/runs/${process.env.UNIQUE_RUN_ID}`
@@ -162,6 +165,9 @@ class SlackWebhookReporter implements Reporter {
 			if (hostedReport?.url) message.blocks.push({
 				type: 'actions', elements: [{ type: 'button',
 					text: { type: 'plain_text', text: 'Test Report' }, url: hostedReport.url }],
+			} as any)
+			if (this.summary.inventorySkipped) message.blocks.push({
+				type: 'section', text: { type: 'mrkdwn', text: `*Skipped — stock unavailable (${this.summary.inventorySkipped})*\n${INVENTORY_REASON}` },
 			} as any)
 			if (hostedReport?.failed) message.blocks.push({
 				type: 'section', text: { type: 'mrkdwn', text: 'Hosted Playwright report upload was incomplete. Check the GitHub run summary.' },

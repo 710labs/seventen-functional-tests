@@ -1,10 +1,10 @@
 import { expect, Page, test } from '@playwright/test'
 import { randomInt } from 'node:crypto'
-const { STAGE_URL } = require('./targets.cjs')
 
-export async function configureMedicalProfile(page: Page, issuingState: 'CA' | 'MI') {
+export async function configureMedicalProfile(page: Page, issuingState: 'CA' | 'MI' | 'CO') {
 	await test.step('Save and verify the new customer medical card', async () => {
-		await page.goto(`${STAGE_URL}/my-account/`)
+		// Use the generator's validated Dev/Stage baseURL for the account too.
+		await page.goto('/my-account/')
 		await expect(page.getByRole('link', { name: 'Sign out', exact: true })).toBeVisible()
 		await page.locator('a.specific-link[data-module="meddoc"]').first().click()
 		const drawer = page.locator('.wpse-drawer').filter({

@@ -55,6 +55,7 @@ export type CategoryProductCandidate = StorefrontProductCandidate & {
 	unitPrice: string
 	maxQuantity?: number
 	hasBulkOffer?: boolean
+	bulkOfferTiers?: { min: number; max: number; amountPerUnit: string }[]
 }
 
 export type MinimumOrderBannerState = {
@@ -1101,11 +1102,30 @@ export class ShopPage {
 		return { country: 'US', state }
 	}
 
-	async openStorefrontForFulfillment(fulfillment: ShopFulfillment) {
-		await test.step(`Open storefront for ${fulfillment}`, async () => {
-			await this.page.goto('/', { waitUntil: 'domcontentloaded' })
-			await this.ensureFulfillmentSelected(fulfillment)
-			await expect(this.page.locator('li.product').first()).toBeVisible()
+	async isEmptyAuthenticatedStorefront(): Promise<boolean> {
+		return await this.page.getByRole('link', { name: /^my account$/i }).first().isVisible() &&
+			await this.page.locator('li.product:visible, .svntn-wdr-offers:visible, button.wcse-nav:visible, #fulfillmentElement:visible').count() === 0 &&
+			await this.page.locator('input[name="post_password"]:visible, input[name="password"]:visible, input[name="email"]:visible').count() === 0
+	}
+
+	async openStorefrontForFulfillment(fulfillment: ShopFulfillment, { allowEmpty = false } = {}): Promise<boolean> {
+		return test.step(`Open storefront for ${fulfillment}`, async () => {
+			const response = await this.page.goto('/', { waitUntil: 'domcontentloaded' })
+			expect(response?.ok(), 'The storefront document must load successfully').toBeTruthy()
+			try {
+				await this.ensureFulfillmentSelected(fulfillment)
+			} catch (error) {
+				if (allowEmpty && await this.isEmptyAuthenticatedStorefront()) return false
+				throw error
+			}
+			try {
+				await expect(this.page.locator('li.product').first()).toBeVisible()
+			} catch (error) {
+				if (allowEmpty && await this.page.locator('button.wcse-nav:visible').count() &&
+					await this.page.locator('li.product:visible, .svntn-wdr-offers:visible').count() === 0) return false
+				throw error
+			}
+			return true
 		})
 	}
 
@@ -1199,7 +1219,7 @@ export class ShopPage {
 	}
 
 	async getCategoryProducts(categoryIds: number[], usage: TestUsageType = 'recreational',
-		{ readBulkOffers = false } = {}): Promise<CategoryProductCandidate[]> {
+		{ readBulkOffers = false, readBulkTiers = false } = {}): Promise<CategoryProductCandidate[]> {
 		return test.step('Match storefront inventory to product categories', async () => {
 			const candidates = await this.getAddableStorefrontProducts(usage)
 			const origin = new URL(this.page.url()).origin
@@ -1240,11 +1260,32 @@ export class ShopPage {
 					categoryIds: product.categories.map(category => category.id), unitPrice: (price / 100).toFixed(2),
 					...(limits.length ? { maxQuantity: Math.min(...limits) } : {}) }]
 			}).sort((a, b) => a.productId - b.productId)
-			if (!readBulkOffers) return products
+			if (!readBulkOffers && !readBulkTiers) return products
 			const cards = this.getAddableProductCards(usage)
+			if (readBulkTiers) {
+				const matched = new Set(products.map(product => product.menuIndex))
+				for (const candidate of candidates.filter(candidate => !matched.has(candidate.menuIndex))) {
+					const offers = await this.storefrontProductOffers(cards.nth(candidate.menuIndex))
+					if (await offers.locator('visible=true').first().isVisible()) {
+						throw new Error(`Advertised bulk product ${candidate.productId || candidate.sku} has no supported category mapping`)
+					}
+				}
+			}
 			return Promise.all(products.map(async product => {
 				const offers = await this.storefrontProductOffers(cards.nth(product.menuIndex))
-				return { ...product, hasBulkOffer: await offers.locator('visible=true').first().isVisible() }
+				const hasBulkOffer = await offers.locator('visible=true').first().isVisible()
+				let bulkOfferTiers: CategoryProductCandidate['bulkOfferTiers']
+				if (hasBulkOffer && readBulkTiers) {
+					await expect(offers).toHaveCount(1)
+					await expect(offers.locator('.svntn-wdr-offers__label')).toHaveText('List member pricing', { ignoreCase: true })
+					const chips = await offers.locator('.svntn-wdr-chip').evaluateAll(elements => elements.map(chip => ({
+						threshold: chip.querySelector('strong')?.textContent || '',
+						amount: chip.querySelector('.amount')?.textContent || '',
+						text: chip.textContent || '',
+					})))
+					bulkOfferTiers = require('../support/bulk-discounts/advertised-rules.cjs').parseAdvertisedTiers(chips)
+				}
+				return { ...product, hasBulkOffer, ...(bulkOfferTiers ? { bulkOfferTiers } : {}) }
 			}))
 		})
 	}
@@ -1809,8 +1850,9 @@ export class ShopPage {
 			const quantityExhausted = new Set<number>()
 			const rejections: string[] = []
 			const openShop = async () => {
-				await this.page.goto('/')
-				await this.ensureFulfillmentSelected(fulfillment)
+				if (!await this.openStorefrontForFulfillment(fulfillment, { allowEmpty: true })) {
+					throw new ProductInventoryUnavailableError('The authenticated storefront has no product menu')
+				}
 			}
 			const addNextProduct = async ({ preferHigherPrice = false, medicalOnly }: {
 				preferHigherPrice?: boolean
@@ -1829,6 +1871,8 @@ export class ShopPage {
 						if (candidate.productId) addedProductIds.add(candidate.productId)
 						return true
 					}
+					if (result.errorText && !result.reservedStockRejected && !stockRejectionMessage.test(result.errorText) &&
+						!/no longer (visible|addable)|not available/i.test(result.errorText)) throw new Error(result.errorText)
 					rejections.push(`${candidate.name}: ${result.errorText || 'not added'}`)
 					if (!result.reservedStockRejected) await openShop()
 				}

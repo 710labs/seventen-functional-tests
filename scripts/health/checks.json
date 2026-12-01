@@ -166,6 +166,12 @@
 			"type": "generated-order-pos"
 		},
 		{
+			"id": "live-dev-order-generator",
+			"label": "Live / Dev / POS Order Generator",
+			"group": "Live",
+			"type": "order-generator"
+		},
+		{
 			"id": "live-stage-order-generator",
 			"label": "Live / Stage / POS Order Generator",
 			"group": "Live",

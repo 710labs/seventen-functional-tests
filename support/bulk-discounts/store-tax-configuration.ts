@@ -5,12 +5,12 @@ const { assertBulkBaseUrl, assertBulkNavigationUrl } = require('./environment.cj
 
 // Playwright workers are separate processes. Cache configuration, never an admin
 // session, across scenarios in a worker. Customer cookies stay in their own context.
-const configurations = new Map<string, Promise<StoreTaxConfiguration[]>>()
+const configurations = new Map<string, Promise<{ rates: StoreTaxConfiguration[]; rounding?: 'line' | 'subtotal' }>>()
 
-export function readStoreTaxConfiguration(browser: Browser, baseURL: string,
-	storageState: BrowserContextOptions['storageState'], taxClass: 'standard' | 'medical-rate') {
+function readConfiguration(browser: Browser, baseURL: string,
+	storageState: BrowserContextOptions['storageState'], taxClass: 'standard' | 'medical-rate', includeRounding: boolean) {
 	const origin = assertBulkBaseUrl(baseURL)
-	const key = `${origin}:${taxClass}`
+	const key = `${origin}:${taxClass}:${includeRounding}`
 	if (!configurations.has(key)) {
 		const pending = (async () => {
 			if (!process.env.ADMIN_USER || !process.env.ADMIN_PW) throw new Error('ADMIN_USER and ADMIN_PW are required to read store tax configuration')
@@ -26,11 +26,23 @@ export function readStoreTaxConfiguration(browser: Browser, baseURL: string,
 				})
 				const page = await context.newPage()
 				await new AdminLogin(page).login({ privateCredentials: true })
-				return await new TaxSettingsPage(page).readRates(taxClass)
+				const settings = new TaxSettingsPage(page)
+				const rates = await settings.readRates(taxClass)
+				return { rates, ...(includeRounding ? { rounding: await settings.readRounding() } : {}) }
 			} finally { await context.close() }
 		})()
 		configurations.set(key, pending)
 		pending.catch(() => configurations.delete(key))
 	}
 	return configurations.get(key)!
+}
+
+export async function readStoreTaxConfiguration(browser: Browser, baseURL: string,
+	storageState: BrowserContextOptions['storageState'], taxClass: 'standard' | 'medical-rate') {
+	return (await readConfiguration(browser, baseURL, storageState, taxClass, false)).rates
+}
+
+export function readStoreTaxConfigurationWithRounding(browser: Browser, baseURL: string,
+	storageState: BrowserContextOptions['storageState'], taxClass: 'standard' | 'medical-rate') {
+	return readConfiguration(browser, baseURL, storageState, taxClass, true)
 }

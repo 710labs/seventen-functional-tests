@@ -2,7 +2,8 @@ import { defineConfig, devices } from '@playwright/test'
 import { buildStorageStateWithRecaptchaBypass } from '../support/qa/recaptcha-bypass'
 const { hostedVideoMode } = require('../scripts/hosted-reports/session')
 require('dotenv').config({ path: require('find-config')('.env') })
-const { STAGE_URL } = require('../support/live-order-generator/targets.cjs')
+const { getEnvironment } = require('../support/live-order-generator/targets.cjs')
+const environment = getEnvironment()
 
 export default defineConfig({
 	testDir: '../generators/live-stage',
@@ -19,8 +20,8 @@ export default defineConfig({
 		['../reporters/security/public-summary-reporter.cjs'],
 	],
 	use: {
-		baseURL: STAGE_URL,
-		storageState: buildStorageStateWithRecaptchaBypass(STAGE_URL),
+		baseURL: environment.url,
+		storageState: buildStorageStateWithRecaptchaBypass(environment.url),
 		actionTimeout: 30000,
 		navigationTimeout: 30000,
 		trace: 'off',

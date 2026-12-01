@@ -1,6 +1,6 @@
 const fs = require('node:fs')
 const path = require('node:path')
-const { STAGE_URL, ORDERS_PER_POS, selectTargets } = require('../../support/live-order-generator/targets.cjs')
+const { getEnvironment, resultDirectory, ORDERS_PER_POS, selectTargets } = require('../../support/live-order-generator/targets.cjs')
 const { externalOrderId, safePosOrderUrl, configuredPosOrderUrl } = require('../../support/live-order-generator/pos-links.cjs')
 const { orderProfiles, isCustomerName } = require('../../support/live-order-generator/profiles.cjs')
 const { readBatch, isBatchId } = require('../../support/live-order-generator/batch.cjs')
@@ -9,17 +9,18 @@ const { readBatch, isBatchId } = require('../../support/live-order-generator/bat
 const verificationProblems = new Set([
 	'POS transmission is not successful yet', 'POS instance mismatch', 'POS type mismatch',
 	'Missing POS instance name', 'Missing POS external order ID', 'POS API verification timed out',
-	'Missing Stage QA authentication', 'POS API returned an unsuccessful HTTP response',
+	'Missing Stage QA authentication', 'Missing QA authentication', 'POS API returned an unsuccessful HTTP response',
 	'POS API unavailable or invalid response',
 ])
 
-function summarize(directory, selection = 'all') {
+function summarize(directory, selection = 'all', environment = getEnvironment()) {
 	const orders = []
 	const seen = new Set()
 	let batch = null
 	let invalidBatch = false
 	try { batch = readBatch(directory) } catch { invalidBatch = true }
-	for (const target of selectTargets(selection)) {
+	if (batch && batch.environment !== environment.id) invalidBatch = true
+	for (const target of selectTargets(selection, environment)) {
 		for (const profile of orderProfiles) {
 			const { sequence, userType } = profile
 			const file = path.join(directory, `${target.pos}-${sequence}.json`)
@@ -32,18 +33,19 @@ function summarize(directory, selection = 'all') {
 				}
 			} catch { record = {}; invalidEvidence = true }
 			// Preserve the actual account name; do not generate a new ID at reporting time.
-			const customerName = isCustomerName(record.customerName, target.pos, profile) ? record.customerName : null
+			const customerName = isCustomerName(record.customerName, target.pos, profile, undefined, environment) ? record.customerName : null
 			const orderId = /^\d+$/.test(String(record.orderId || '')) ? String(record.orderId) : null
 			const statuses = ['started', 'submitting', 'created', 'verified', 'failed-before-submit']
 			let status = statuses.includes(record.status) ? record.status : 'not-started'
-			const matchesTarget = record.instanceId === target.instanceId && record.pos === target.pos && record.sequence === sequence
+			const matchesTarget = (record.environment || 'live-stage') === environment.id &&
+				record.instanceId === target.instanceId && record.pos === target.pos && record.sequence === sequence
 			const matchesBatch = !invalidBatch && (batch
-				? record.batchId === batch.batchId && isCustomerName(record.customerName, target.pos, profile, batch.batchId)
+				? record.batchId === batch.batchId && isCustomerName(record.customerName, target.pos, profile, batch.batchId, environment)
 				: record.batchId == null)
 			const matchesProfile = record.userType === userType && customerName !== null &&
 				record.medicalProfileVerified === (userType === 'med')
 			const externalId = matchesTarget ? externalOrderId(record.externalId) : null
-			const posOrderUrl = externalId ? safePosOrderUrl(record.posOrderUrl, target.pos) || configuredPosOrderUrl(externalId, target.pos) : null
+			const posOrderUrl = externalId ? safePosOrderUrl(record.posOrderUrl, target.pos) || configuredPosOrderUrl(externalId, target.pos, process.env, environment) : null
 			if (invalidEvidence || (['created', 'verified'].includes(status) && (!orderId || !matchesTarget || !matchesProfile || !matchesBatch)) ||
 				(status === 'verified' && !externalId)) {
 				status = 'invalid-evidence'
@@ -63,27 +65,28 @@ function summarize(directory, selection = 'all') {
 					reason: verificationProblems.has(record.verification.reason) ? record.verification.reason : null,
 				} : null,
 				orderId, externalId, posOrderUrl, status, phase,
-				adminUrl: orderId ? `${STAGE_URL}/wp-admin/post.php?post=${orderId}&action=edit` : null })
+				adminUrl: orderId ? `${environment.url}/wp-admin/post.php?post=${orderId}&action=edit` : null })
 		}
 	}
-	return { environment: 'live-stage', batchId: batch?.batchId || null, batchCreatedAt: batch?.createdAt || null, ordersPerPos: ORDERS_PER_POS,
+	return { environment: environment.id, batchId: batch?.batchId || null, batchCreatedAt: batch?.createdAt || null, ordersPerPos: ORDERS_PER_POS,
 		status: !invalidBatch && orders.every(order => order.status === 'verified') ? 'passed' : 'failed', orders }
 }
 
 function markdown(result) {
 	const tableText = value => String(value).replace(/\|/g, '&#124;').replace(/[<>]/g, '')
 	return [
-		'### Live Stage order generator', '',
+		`### ${getEnvironment(result.environment).label} order generator`, '',
 		...(result.batchId ? [`Batch: **${result.batchId}**`, ''] : []),
 		`Result: **${result.status}**. Requested ${result.orders.length} pickup orders (one recreational and one medical per POS).`, '',
 		'| POS | Store | Customer type | First & last name | Woo order | POS order ID | POS link | Status | Phase | API check |', '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |',
 		...result.orders.map(order => `| ${order.pos} | ${order.store} | ${order.customerType} | ${order.customerName || '—'} | ${order.orderId ? `[${order.orderId}](${order.adminUrl})` : '—'} | ${order.externalId ? tableText(order.externalId) : '—'} | ${order.posOrderUrl ? `[Open POS order](<${order.posOrderUrl}>)` : 'Unavailable'} | ${order.status} | ${order.phase} | ${order.verification?.confirmed ? 'Confirmed' : order.verification?.reason || '—'} |`),
-		'', 'A submitting result may have created an order. Inspect Stage before rerunning; each new run creates two new orders per selected POS.', '',
+		'', `A submitting result may have created an order. Inspect ${getEnvironment(result.environment).label} before rerunning; each new run creates two new orders per selected POS.`, '',
 	].join('\n')
 }
 
 if (require.main === module) {
-	const directory = path.resolve('output/live-order-generator')
+	require('dotenv').config()
+	const directory = resultDirectory()
 	const result = summarize(directory, process.env.LIVE_ORDER_POS || 'all')
 	fs.mkdirSync(directory, { recursive: true })
 	fs.writeFileSync(path.join(directory, 'orders.json'), JSON.stringify(result, null, 2) + '\n')

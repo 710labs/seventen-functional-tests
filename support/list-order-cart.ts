@@ -1,10 +1,10 @@
-import { test } from '@playwright/test'
 import type { CartPage } from '../models/cart-page'
 import {
-	RecreationalInventoryUnavailableError,
+	ProductInventoryUnavailableError,
 	type ShopFulfillment,
 	type ShopPage,
 } from '../models/shop-page'
+import { skipUnavailableListInventory } from './list-inventory'
 
 export async function buildListOrderCart(
 	shop: ShopPage,
@@ -25,9 +25,7 @@ export async function buildListOrderCart(
 			{ cartButtonDestination, allowWaitlist },
 		)
 	} catch (error) {
-		if (error instanceof RecreationalInventoryUnavailableError) {
-			test.skip(true, `Recreational registration passed. Checkout skipped. ${error.message}`)
-		}
+		if (error instanceof ProductInventoryUnavailableError) skipUnavailableListInventory()
 		throw error
 	}
 }

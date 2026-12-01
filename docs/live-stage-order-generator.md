@@ -1,52 +1,110 @@
-# Live Stage order generator
+# Live Dev and Stage order generator
 
-Run **Actions → Live - Stage - Order Generator → Run workflow**. Leave `pos` as
+Run **Actions → Live - POS Daily Generator → Run workflow**. Leave `pos` as
 `all` to create **eight new pickup orders: one recreational and one medical per
 POS**. Select an individual POS to create that Rec/Med pair for one integration.
+Choose `target_environment` as `live-stage` (default) or `live-dev`.
 
-The workflow always targets `https://live-stage.710labs.com`. It can run manually
+The workflow targets only `https://live-stage.710labs.com` or
+`https://live-dev.710labs.com`, according to the selected environment. It can run manually
 and is reused by **Daily System Health**, which is scheduled at **10:17 UTC daily**.
-The daily job creates all eight orders after the existing Stage storefront/POS
-checks. It adds one required check to the daily health result and includes the
-batch and compact order rows in the single daily Slack digest. Manual runs keep
+Daily health calls both environments after their respective storefront/POS
+checks: **eight orders per environment, sixteen total**. Each environment has its
+own required health check, batch ID, credentials, Woo links, and evidence. The
+single daily Slack digest includes separate Dev/Stage batch sections. Manual runs keep
 their standalone Slack summary (unless `notify_slack` is disabled).
 The generator has its own Playwright config and a single desktop Chromium project.
-Manual and daily batches share a concurrency group so they cannot overlap.
+Manual and daily batches share one concurrency group across both environments
+so they cannot overlap against potentially shared upstream POS sandboxes.
+
+## Stage store mapping
 
 | POS | Store | POS instance | Facility |
 | --- | --- | --- | --- |
 | Dutchie | 710 Labs - MI Sandbox (`test-facility`) | 10 | 13 |
-| Blaze | Spaceflyt - Culver City | 4 | 3 |
+| Blaze | March and Ash - Mission Valley (`march-and-ash-mission-valley`) | 3 | Resolved from this storefront's pickup controls |
 | Treez | Sticky Thumb - South SF | 15 | 10 |
 | Meadow | The Artist Tree - Beverly Hills | 19 | 6 |
+
+## Dev store mapping
+
+Dev uses a separate store/POS database. These sandbox connections were confirmed
+from the Live Dev POS mappings, with facility IDs checked against the stores'
+pickup controls:
+
+| POS | Store | Store slug | POS instance | Facility | Medical state |
+| --- | --- | --- | --- | --- | --- |
+| Dutchie | 710 Labs - Culver City | `710-labs-culver-city` | 8 | 1 | CA |
+| Blaze | March and Ash - Mission Valley | `march-and-ash-mill-valley` | 3 | 2 | CO |
+| Treez | Tropicanna - Santa Ana (Treez v3) | `tropicanna-santa-ana-prod-live` | 17 | 5 | CA |
+| Meadow | 710 Labs - Los Angeles | `710-labs-los-angeles` | 22 | 23 | CA |
+
+Both environment mappings are stored in
+`support/live-order-generator/targets.cjs`; no additional GitHub target-mapping
+variable is required. Medical state follows the store location, so Dev Dutchie
+uses CA and Dev Blaze uses CO for the store's configured Denver address. The
+Stage mapping is never reused for Dev. Stage Blaze uses the March and Ash
+Mission Valley storefront and Blaze instance 3 supplied by the user on November 30,
+2026 (2835 Camino del Rio S, San Diego, CA 92108; instance label “Blaze - 710 Sandbox
+[Not Actually March and Ash]”). Stage uses CA medical details. Dev retains its
+separate `march-and-ash-mill-valley` slug, facility 2, and CO medical details.
+Stage's pickup facility is read from controls matching instance 3 and pickup on
+the exact selected storefront. Missing or ambiguous facility metadata stops the
+case before any cart or order submission; Dev's facility ID is never assumed.
+
+### Read-only Stage Blaze preview
+
+```bash
+npm run live:stage:preview:blaze
+```
+
+This command fetches Stage's configured March and Ash storefront and checks its
+heading and pickup/instance metadata. If the initial HTML contains only product
+skeletons, a headless browser reads the controls after the shop renders them.
+It prints the resolved facility and sample environment-tagged names. It loads no
+credentials, registers no customers, adds no cart items and submits no orders.
+A gated shop, HTTP error or ambiguous/missing pickup controls fails the preview
+explicitly.
+
+The read-only live preview passed on December 1, 2026: March and Ash - Mission
+Valley advertised Blaze instance 3 and pickup facility 2. Sample names were
+`710_STG_BLZ_R_A7K2Q9` and `710_STG_BLZ_M_A7K2Q9`; zero orders were submitted.
+This confirms the storefront mapping, but does not verify order delivery to Blaze.
+
+## Order creation and verification
 
 Each order registers a new synthetic customer, adds available inventory from
 the target store until its checkout minimum is met, completes
 pickup checkout with cash and the existing test document, then submits once.
 First and last names are identical and use a compact format:
-`710_{POS code}_{Rec|Med}_{batch ID}`, for example `710_DUT_Med_A7K2Q9`.
+`710_{DEV|STG}_{POS code}_{R|M}_{batch ID}`, for example `710_STG_BLZ_M_A7K2Q9`.
 POS codes are `DUT` (Dutchie), `BLZ` (Blaze), `TRZ` (Treez), and `MDW` (Meadow);
-`Rec` means recreational and `Med` means medical. Names are 18 characters.
+`DEV` means Dev, `STG` means Stage, `R` means recreational and `M` means medical.
+Names are 20 characters. New names identify their environment in both the first
+and last name fields, including the checkout identity and the POS report.
 The suffix is one cryptographically random six-character **batch ID shared by
 every order in that run**, across all POSs and both customer types. For example:
 
 ```text
-710_DUT_Rec_A7K2Q9
-710_DUT_Med_A7K2Q9
-710_TRZ_Rec_A7K2Q9
-710_TRZ_Med_A7K2Q9
+710_DEV_BLZ_R_A7K2Q9
+710_DEV_BLZ_M_A7K2Q9
+710_STG_BLZ_R_A7K2Q9
+710_STG_BLZ_M_A7K2Q9
 ```
 
-The launcher creates `output/live-order-generator/batch.json` before starting
+The launcher creates `output/live-order-generator/<environment>/batch.json` before starting
 Playwright and passes the ID to all workers, including replacement workers.
 Every new invocation (including a GitHub rerun) starts a fresh batch. First and
 last names still match. Batch IDs and names are preserved in the order evidence
-and full report. Reports also recognize names from earlier, pre-batch runs.
+and full report, along with the environment. Reports also recognize names from
+earlier, pre-batch Stage names and compact names without environment tags. An
+explicit Dev tag cannot satisfy Stage order evidence, or the reverse.
 Each account still receives a unique email address on every run.
 
 The medical case saves the `Medical-Card.png` test fixture to the customer's
-account before building the cart, with issuing state MI for Dutchie and CA for
-the other sandboxes. It reloads the account and checks the saved card details,
+account before building the cart, with issuing state MI for Stage Dutchie and CA
+for the other Stage sandboxes. Dev uses the medical states in its table above.
+It reloads the account and checks the saved card details,
 then uses the medical cart and checkout flow and requires medical document
 details at checkout. Medical-only inventory is preferred when available;
 otherwise the medical customer can use the store's regular inventory. A name
@@ -78,17 +136,19 @@ or credentials. `orders.json` retains that verification evidence.
 
 ## Repository secrets
 
-Uses existing secret names from the Live Stage workflows:
+Uses existing secret names from the Live workflows:
 
 - `ALWAYS_ON_PASSWORD`: password for newly registered synthetic customers.
-- `CHECKOUT_PASSWORD`: Stage checkout password.
-- `LIVE_STAGE_QA_AUTH`: authentication for the Persy order verification endpoint.
+- `CHECKOUT_PASSWORD`: nonproduction checkout password.
+- `LIVE_STAGE_QA_AUTH`: authentication for the Stage Persy order verification endpoint.
+- `LIVE_DEV_QA_AUTH`: authentication for the Dev Persy order verification endpoint.
 - `SLACK_WEBHOOK_URL`: existing incoming webhook for the test-results Slack channel.
-- `RECAPTCHA_BYPASS`: existing QA bypass cookie, when required by Stage.
+- `RECAPTCHA_BYPASS`: existing QA bypass cookie, when required.
 - `S3_BUCKET`, `S3_REGION`, `S3_ACCESS_KEY`, `S3_SECRET`: existing hosted report setup.
 
 The workflow checks required customer, checkout, and QA secrets before creating
-orders. It also requires Slack when standalone notifications are enabled. Daily
+orders, including the selected environment's QA authentication. Dev never falls
+back to Stage credentials. It also requires Slack when standalone notifications are enabled. Daily
 health uses the final digest job's Slack configuration. No production URL secret
 is used.
 
@@ -106,7 +166,7 @@ and phases. Missing orders are shown as `not-started`; an unreadable evidence
 file is shown as `invalid-evidence`. A failed setup or incomplete run does not
 hide the remaining order attempts. Slack delivery failure fails the workflow.
 
-Download `live-stage-generated-orders-<run>-<attempt>` for `orders.json` and
+Download `<environment>-generated-orders-<run>-<attempt>` for `orders.json` and
 `summary.md` plus the `batch.json` manifest. The workflow fails unless every
 requested order is verified, has a distinct order ID, belongs to the same batch,
 and matches its expected Rec/Med profile and name. A medical
@@ -116,7 +176,7 @@ failures do not stop later order attempts.
 Automatic test retries are disabled. A `created` status means checkout returned
 an order ID but POS verification did not complete. A `submitting` status means
 checkout started and may have created an order without returning a confirmation.
-Inspect Stage before rerunning either case. Every fresh workflow run creates
+Inspect the selected environment before rerunning either case. Every fresh workflow run creates
 two **new** orders per selected POS; it does not top up a prior run. Existing
 orders are left available for inspection.
 
@@ -137,6 +197,9 @@ order URL template for the relevant sandbox:
 - `LIVE_STAGE_TREEZ_ORDER_URL_TEMPLATE`
 - `LIVE_STAGE_MEADOW_ORDER_URL_TEMPLATE`
 
+For Dev, use the corresponding `LIVE_DEV_*_ORDER_URL_TEMPLATE` variables. Dev
+does not fall back to Stage templates.
+
 Copy an actual sandbox order URL and replace only the external order ID with
 `{externalId}`. The generator URL-encodes the ID when substituting it. The four
 templates are unset by default; no dashboard route is guessed from an ID.
@@ -156,8 +219,16 @@ npm run live:stage:generate-orders
 node scripts/live-order-generator/summarize.cjs
 ```
 
+For Dev:
+
+```bash
+npm run live:dev:generate-orders
+LIVE_ORDER_ENV=live-dev node scripts/live-order-generator/summarize.cjs
+```
+
 Set `LIVE_ORDER_POS=meadow` (or `dutchie`, `blaze`, `treez`) to target one POS.
-Local evidence is stored under `output/live-order-generator/`. Archive that
+Local evidence is stored under `output/live-order-generator/live-stage/` or
+`output/live-order-generator/live-dev/`. Archive the selected environment's
 directory before starting another local run: the launcher refuses to overwrite
 a prior batch or its evidence. Use the npm command to initialize the batch;
 invoking Playwright directly does not create a batch. GitHub runners start with
@@ -170,6 +241,10 @@ accounts or orders:
 node scripts/live-order-generator/verify-orders.cjs
 node scripts/live-order-generator/summarize.cjs
 ```
+
+Set `LIVE_ORDER_ENV=live-dev` on both commands to verify/report Dev instead of
+the default Stage. To read older flat Stage evidence, set
+`LIVE_ORDER_RESULT_DIRECTORY=output/live-order-generator` explicitly.
 
 Offline checks:
 

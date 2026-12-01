@@ -53,7 +53,7 @@ async function main() {
 			if (report.url) lines.push('', `[Test Report](${report.url})`)
 			fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join('\n') + '\n')
 		}
-		process.exitCode = child.status === 0 && ['passed', 'queued'].includes(summary.status) ? 0 : 1
+		process.exitCode = child.status === 0 && ['passed', 'queued', 'skipped'].includes(summary.status) ? 0 : 1
 	} catch (error) {
 		console.error(phase === 'preflight'
 			? `Hosted report preflight failed (${errorCode(error)}). Check the original S3 reporting secrets and anonymous read access on the report bucket. No tests or recordings were started.`

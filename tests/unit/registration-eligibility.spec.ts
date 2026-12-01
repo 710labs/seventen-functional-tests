@@ -103,3 +103,54 @@ test('uses direct registration when the storefront redirects to its unprotected 
 	expect(await ageGate.passAgeGate({ allowDirectRegistration: true })).toBe(false)
 	await expect(page).toHaveURL('https://registration.example/my-account/')
 })
+
+for (const passwordGate of [false, true]) {
+	test(`registers a Flowery customer through the production form${passwordGate ? ' and the List password gate' : ''}`, async ({ page }) => {
+		const originalPassword = process.env.CHECKOUT_PASSWORD
+		process.env.CHECKOUT_PASSWORD = 'synthetic-list-password'
+		let registered = false
+		let unlocked = !passwordGate
+		let submitted: URLSearchParams | undefined
+		const requests: string[] = []
+		await page.route('https://registration.example/**', async route => {
+			const request = route.request(), url = new URL(request.url())
+			requests.push(`${request.method()} ${url.pathname}`)
+			if (url.pathname === '/register/' && request.method() === 'POST') {
+				submitted = new URLSearchParams(request.postData()!)
+				registered = true
+				return route.fulfill({ contentType: 'text/html', body: '<script>location.replace("/")</script>' })
+			}
+			if (url.pathname === '/wp-login.php') {
+				expect(new URLSearchParams(request.postData()!).get('post_password')).toBe('synthetic-list-password')
+				unlocked = true
+				return route.fulfill({ contentType: 'text/html', body: '<script>location.replace("/")</script>' })
+			}
+			let body = '<a href="/register/">Create an account</a>'
+			if (url.pathname === '/register/') body = `<form method="post">
+				<input name="first_name"><input name="last_name"><input name="birthday"><input name="phone">
+				<input name="patient_number" placeholder="P123456"><input name="billing_address_1">
+				<input name="billing_city"><input name="billing_postcode"><input type="hidden" name="billing_state" value="FL">
+				<input name="email"><input type="password" name="password"><button>Next</button></form>`
+			else if (registered) body = unlocked ? '<main>Delivery shop</main>'
+				: '<form method="post" action="/wp-login.php?action=postpass"><input name="post_password"><button>Submit</button></form>'
+			return route.fulfill({ contentType: 'text/html', body })
+		})
+		try {
+			await page.goto('/')
+			await new CreateAccountPage(page).create('Test', 'Customer', 'test@example.test', 'synthetic-customer-password', '32003',
+				'medical', false, '1845 Town Center Blvd, Fleming Island, FL 32003', 'FL')
+			await expect(page.getByText('Delivery shop')).toBeVisible()
+			expect(submitted!.get('first_name')).toBe('Test')
+			expect(submitted!.get('birthday')).toBe('12/16/1988')
+			expect(submitted!.get('patient_number')).toMatch(/^P\d{7}$/)
+			expect(submitted!.get('billing_address_1')).toBe('1845 Town Center Blvd')
+			expect(submitted!.get('billing_city')).toBe('Fleming Island')
+			expect(submitted!.get('billing_postcode')).toBe('32003')
+			expect(requests.filter(request => request === 'POST /register/')).toHaveLength(1)
+			expect(requests.some(request => request.includes('/checkout') || request.includes('/wp-admin'))).toBe(false)
+		} finally {
+			if (originalPassword === undefined) delete process.env.CHECKOUT_PASSWORD
+			else process.env.CHECKOUT_PASSWORD = originalPassword
+		}
+	})
+}

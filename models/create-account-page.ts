@@ -4,6 +4,7 @@ import path from 'path'
 import { fictionalAreacodes } from '../utils/data-generator'
 import { selectAutocompleteAddress } from '../support/qa/address-autocomplete'
 import { QAClient } from '../support/qa/client'
+import { ListPasswordPage } from './list-password-protect-page'
 import { waitForRegistrationEligibility } from '../support/qa/registration-eligibility.cjs'
 import { getUsageLabel, isMedicalUsage, type TestUsageType } from '../utils/usage-types'
 
@@ -431,6 +432,29 @@ export class CreateAccountPage {
 	) {
 		await test.step('Enter Billing Address', async () => {
 			const widget = this.page.locator('gmp-place-autocomplete#billing_address_1_place')
+			const city = this.page.locator('input[name="billing_city"]')
+			const zip = this.page.locator('input[name="billing_postcode"]')
+			// Production can expose a manual street/city/ZIP form instead of a Places widget.
+			// Use those real controls; widget-based forms still require a genuine place selection.
+			const manual = /^(.*),\s*([^,]+),\s*([A-Z]{2})(?:\s+(\d{5})(?:-\d{4})?)?\s*$/.exec(address)
+			if (manual && !(await widget.isVisible()) &&
+				await this.address.isVisible() && await this.address.isEditable() &&
+				await city.isVisible() && await city.isEditable() && await zip.isVisible() && await zip.isEditable()) {
+				if (manual[3] !== expectedState.toUpperCase() ||
+					(manual[4] && expectedZip && manual[4] !== this.normalizeZip(expectedZip))) {
+					throw new Error('Manual registration address does not match the expected state and ZIP')
+				}
+				await this.address.fill(manual[1].trim())
+				await city.fill(manual[2].trim())
+				await zip.fill(this.normalizeZip(expectedZip) || manual[4] || '')
+				const state = this.page.locator('select[name="billing_state"], input[name="billing_state"]').first()
+				if (await state.isVisible() && await state.isEditable()) {
+					if (await state.evaluate(element => element.tagName) === 'SELECT') await state.selectOption(expectedState.toUpperCase())
+					else await state.fill(expectedState.toUpperCase())
+				}
+				await this.assertResolvedAddress(expectedState, expectedZip)
+				return
+			}
 			const addressControl = widget.or(this.address.filter({ visible: true })).first()
 			await selectAutocompleteAddress(this.page, addressControl, address)
 			await this.assertResolvedAddress(expectedState, expectedZip)
@@ -560,6 +584,37 @@ export class CreateAccountPage {
 		await this.uploadPersonalDocument(filePath)
 	}
 
+	private async completeFloweryRegistration(firstName: string, lastName: string, email: string,
+		password: string, address: string, zipcode: string, logout: boolean) {
+		await test.step('Complete the Flowery production registration form', async () => {
+			await this.page.locator('input[name="first_name"]').fill(firstName)
+			await this.page.locator('input[name="last_name"]').fill(lastName)
+			await this.page.locator('input[name="birthday"]').fill('12/16/1988')
+			await this.page.locator('input[name="phone"]').fill(faker.phone.phoneNumber('555-###-####'))
+			// This form requires P followed by seven digits, despite its shorter placeholder.
+			await this.page.locator('input[name="patient_number"]').fill('P1234567')
+			await this.selectResolvedBillingAddress(address, 'FL', zipcode)
+			await this.userNameField.fill(email)
+			await this.passwordField.fill(password)
+			await this.page.getByRole('button', { name: /^next$/i }).click()
+			await expect(this.page, 'Flowery must accept registration before opening the shop')
+				.toHaveURL(url => !/^\/register\/?$/.test(url.pathname))
+			await this.page.waitForLoadState('domcontentloaded')
+		})
+		// Flowery can ask for the List password again after creating the customer.
+		const listPassword = this.page.locator('input[name="post_password"]')
+		if (await listPassword.isVisible()) {
+			if (!process.env.CHECKOUT_PASSWORD) throw new Error('CHECKOUT_PASSWORD is required after Flowery registration')
+			await new ListPasswordPage(this.page).submitPassword(process.env.CHECKOUT_PASSWORD)
+			await expect(listPassword).toBeHidden()
+		}
+		await expect(this.page).toHaveURL(url => url.pathname === '/')
+		if (logout) {
+			await this.page.goto('/my-account')
+			await this.page.locator('text=Logout').click()
+		}
+	}
+
 	async create(
 		firstName: string,
 		lastName: string,
@@ -580,6 +635,12 @@ export class CreateAccountPage {
 			await this.page.click('text=create an account')
 			await expect(this.page).toHaveURL('/register/')
 		})
+
+		await expect(this.userNameField).toBeVisible()
+		if (state === 'FL' && await this.page.locator('input[name="first_name"]').isVisible()) {
+			await this.completeFloweryRegistration(firstName, lastName, username, password, address, zipcode, logout)
+			return
+		}
 
 		await test.step('Enter Username', async () => {
 			await this.userNameField.click()
